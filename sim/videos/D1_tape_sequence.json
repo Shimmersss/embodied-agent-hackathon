@@ -1,0 +1,168 @@
+{
+ "task": "D1",
+ "card_read": [
+  "tape_red",
+  "tape_black",
+  "tape_dirty_yellow",
+  "tape_purple"
+ ],
+ "card_truth": [
+  "tape_red",
+  "tape_black",
+  "tape_dirty_yellow",
+  "tape_purple"
+ ],
+ "pick_order": [
+  "tape_red",
+  "tape_black",
+  "tape_dirty_yellow",
+  "tape_purple"
+ ],
+ "order_correct": true,
+ "objects": {
+  "tape_red": {
+   "pos": [
+    0.528,
+    0.057,
+    0.764
+   ],
+   "in_box": true
+  },
+  "tape_purple": {
+   "pos": [
+    0.529,
+    0.057,
+    0.786
+   ],
+   "in_box": true
+  },
+  "tape_black": {
+   "pos": [
+    0.529,
+    -0.057,
+    0.764
+   ],
+   "in_box": true
+  },
+  "tape_dirty_yellow": {
+   "pos": [
+    0.529,
+    -0.057,
+    0.783
+   ],
+   "in_box": true
+  }
+ },
+ "success": true,
+ "sim_time": 43.1,
+ "events": [
+  {
+   "action": "read_card",
+   "bars": [
+    "red",
+    "black",
+    "yellow",
+    "purple"
+   ],
+   "order": [
+    "tape_red",
+    "tape_black",
+    "tape_dirty_yellow",
+    "tape_purple"
+   ],
+   "t": 2.5
+  },
+  {
+   "action": "grasp",
+   "side": "left",
+   "obj": "tape_red",
+   "ok": true,
+   "gap": 0.0896,
+   "t": 7.1
+  },
+  {
+   "action": "touch",
+   "side": "left",
+   "z": 0.769,
+   "with_": [
+    "box"
+   ],
+   "t": 10.98
+  },
+  {
+   "action": "placed",
+   "obj": "tape_red",
+   "side": "left",
+   "t": 12.08
+  },
+  {
+   "action": "grasp",
+   "side": "right",
+   "obj": "tape_black",
+   "ok": true,
+   "gap": 0.0896,
+   "t": 16.38
+  },
+  {
+   "action": "touch",
+   "side": "right",
+   "z": 0.769,
+   "with_": [
+    "box"
+   ],
+   "t": 20.26
+  },
+  {
+   "action": "placed",
+   "obj": "tape_black",
+   "side": "right",
+   "t": 21.36
+  },
+  {
+   "action": "grasp",
+   "side": "right",
+   "obj": "tape_dirty_yellow",
+   "ok": true,
+   "gap": 0.0896,
+   "t": 25.66
+  },
+  {
+   "action": "touch",
+   "side": "right",
+   "z": 0.7886,
+   "with_": [
+    "tape_black"
+   ],
+   "t": 29.8
+  },
+  {
+   "action": "placed",
+   "obj": "tape_dirty_yellow",
+   "side": "right",
+   "t": 30.9
+  },
+  {
+   "action": "grasp",
+   "side": "left",
+   "obj": "tape_purple",
+   "ok": true,
+   "gap": 0.0896,
+   "t": 35.2
+  },
+  {
+   "action": "touch",
+   "side": "left",
+   "z": 0.7886,
+   "with_": [
+    "tape_red"
+   ],
+   "t": 39.34
+  },
+  {
+   "action": "placed",
+   "obj": "tape_purple",
+   "side": "left",
+   "t": 40.44
+  }
+ ]
+}

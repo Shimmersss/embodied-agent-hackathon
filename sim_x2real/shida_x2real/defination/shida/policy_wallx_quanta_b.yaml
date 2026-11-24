@@ -1,0 +1,20 @@
+# Quanta X1 whole-body policy wire -> PolicySpace WALLX gateway on 127.0.0.1:8011 (slot b).
+# Same wire as policy/pi05_ex001_wholebody@v1.0.0.yaml; empty policy_name accepts
+# whatever deploy the gateway reports (wallx_ex001_wholebody).
+name: shida_wallx_quanta@v1
+action_mode: ik_eef_abs_wholebody
+implementation:
+  policy_space:
+    policy_name: ""
+    endpoint: "ws://127.0.0.1:8011"
+    timeout_ms: 300000
+    action_type: ex001_wholebody_policy_wire
+    ingest_observation_each_step: false
+    stateless_per_request: true
+    action_horizon: 32
+    instruction: ""
+client:
+  chunk_executor:
+    per_env_independent:
+      execute_horizon: 32
+      refill_threshold: 1

@@ -1,0 +1,4 @@
+[
+  {"name": "deepseek-flash", "provider": "openai_compat", "base_url": "https://api.deepseek.com",
+   "model": "deepseek-flash", "key_file": "/home/chase/LZX/shida/agent/.deepseek_key", "max_tokens": 3000}
+]

@@ -1,0 +1,19 @@
+include: shida/d3_stage_base.yaml
+direct_task_generator:
+  definition: {task_type: shida_d3_layer1, stage_timeout_steps: 9000}
+  component_sections:
+    termination_component:
+      terms:
+        success:
+          terms:
+          - cube_red_on_layer1:
+              _func: object_position_in_zone
+              object_cfg: cube_red
+              reference_cfg: plate_pink
+              x_range: [-0.045, 0.045]
+              y_range: [-0.045, 0.045]
+              z_range: [0.0055, 0.0255]
+              velocity_threshold: 0.05
+              consecutive_steps: 15
+              _latch: true
+    log_component: {entries: {progress: {trigger: success, value: "layer 1: cube_red stacked"}}}

@@ -1,0 +1,11 @@
+direct_task_generator:
+  definition:
+    task_type: shida_d3_stage_base
+    episode_length_s: 3600.0
+    max_steps_per_episode: 100000
+    prompt: "Stack the cubes on the pink plate in the card's colour order from bottom to top - red, yellow, green, blue."
+  component_sections:
+    instruction_component: {instruction: "Stack the cubes on the pink plate in the card's colour order from bottom to top - red, yellow, green, blue.", topic: shida_d3}
+    termination_component: {terms: {mdp.time_out: {time_out: true}}}
+    event_component: {terms: {mdp.reset_scene_to_default: {mode: reset, reset_joint_targets: true}}}
+    viewer_component: {terms: {look_at_object: {lookat_object: plate_pink, offset: [-1.0, 0.0, 1.0]}}}

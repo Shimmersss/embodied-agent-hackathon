@@ -1,0 +1,25 @@
+# secrets: never commit (API keys live in .env and in key files on the machines)
+.env
+.env.*
+*.key
+.*_key
+*_key
+.wallx_headers.json
+auth.json
+
+# Codex home (sessions, auth, plugin clones) - archived tooling, not project code
+sim_x2real/codex/home/
+
+# environments, caches
+.venv/
+venv/
+__pycache__/
+*.pyc
+.DS_Store
+
+# large binaries: videos stay on disk / are submitted separately
+*.mp4
+*.mov
+
+# local run output
+onsite/runs/

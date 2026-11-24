@@ -1,0 +1,244 @@
+"""Per-request case runtime inside the sim (called by shida_state_hook before every policy request).
+
+  * appends a trajectory frame to SHIDA_TRAJ_FILE,
+  * applies the case's referee disturbance once its trigger condition holds (organiser: disturbances only
+    while the grippers are away from the objects being handled),
+  * scores the case live (shida_score) into SHIDA_SCORE_FILE,
+  * sets DONE (read by shida_terms.case_done to end the episode) when the score is full and both arms are
+    back home, or when the agent declares it has finished (SHIDA_AGENT_DONE_FILE exists).
+Never sends anything to the policy: the agent only sees camera images.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+
+import numpy as np
+
+import shida_cases
+import shida_score
+
+CASE_ID = os.environ.get("SHIDA_CASE", "")
+CASE = shida_cases.CASES.get(CASE_ID)
+TRAJ = os.environ.get("SHIDA_TRAJ_FILE", "/home/chase/LZX/shida/state/traj.jsonl")
+SCORE = os.environ.get("SHIDA_SCORE_FILE", "/home/chase/LZX/shida/state/score.json")
+AGENT_DONE = os.environ.get("SHIDA_AGENT_DONE_FILE", "/home/chase/LZX/shida/state/agent_done")
+STATE = {"frames": [], "done": False, "disturbed": False, "home_ok": 0, "towel0": None}
+for _f in (TRAJ, SCORE, AGENT_DONE):
+    try:
+        os.remove(_f)
+    except OSError:
+        pass
+
+
+def _r(v, n=4):
+    return [round(float(x), n) for x in v]
+
+
+def _frame(world: dict) -> dict:
+    b = world.get("bodies", {})
+    tips = {}
+    for arm in ("left", "right"):
+        a, c = b.get(f"{arm}_arm_gripper_left_tip_link"), b.get(f"{arm}_arm_gripper_right_tip_link")
+        if a and c:
+            tips[arm] = _r((np.asarray(a) + np.asarray(c)) / 2)
+    home = {}
+    for arm in ("left", "right"):
+        g, ref = world.get(f"{arm}_arm_gripper_base_link"), world.get(f"_{arm}_ee_ref")
+        if g and ref:
+            home[arm] = round(float(np.linalg.norm(np.asarray(g["pos"]) - np.asarray(ref["pos"]))), 4)
+    objs = {k: _r(v["pos"] + v["quat_xyzw"]) for k, v in world.get("objects", {}).items()
+            if not k.startswith("table")}
+    towel = world.get("deformables", {}).get("towel", {}).get("nodes")
+    root = world.get("robot_root") or {}
+    return {"i": len(STATE["frames"]), "step": world.get("step"), "objs": objs, "tips": tips, "home": home,
+            "root": _r((root.get("pos") or [0, 0, 0]) + (root.get("quat_xyzw") or [0, 0, 0, 1])),
+            "towel": [_r(n, 3) for n in towel] if towel else None, "events": []}
+
+
+# ------------------------------------------------------------------------------------------------ referee
+def _tips_far(fr, points, dist):
+    """Both grippers' fingertips at least `dist` (3-D) from every point: 'the gripper has left'."""
+    for arm, t in fr["tips"].items():
+        for p in points:
+            if float(np.linalg.norm(np.asarray(t[:3]) - np.asarray(p[:3]))) < dist:
+                return False
+    return True
+
+
+def _teleport(env, name, pos, quat):
+    import torch
+    o = env.unwrapped.scene[name]
+    rp = o.data.root_pos_w
+    rp = rp.torch if hasattr(rp, "torch") else rp
+    dev = torch.device(str(getattr(rp, "device", "cuda:0")))   # warp arrays carry a warp Device, not a torch one
+    pose = torch.tensor([list(pos) + list(quat)], dtype=torch.float32, device=dev)
+    ids = torch.tensor([0], dtype=torch.int32, device=dev)
+    o.write_root_pose_to_sim_index(root_pose=pose, env_ids=ids)
+    o.write_root_velocity_to_sim_index(root_velocity=torch.zeros((1, 6), dtype=torch.float32, device=dev), env_ids=ids)
+
+
+def _referee(env, F):
+    dis = CASE.get("disturb")
+    if not dis or STATE["disturbed"] or len(F) <= shida_score.SETTLE + 2:
+        return None
+    fr = F[-1]
+    kind = dis["kind"]
+    if kind == "swap_remaining":                 # D1-5: after two rolls are boxed, swap the other two on the table
+        boxed = [n for n in dis["items"] if shida_score.in_box(fr, n)]
+        rest = [n for n in dis["items"] if n not in boxed]
+        if len(boxed) >= dis["after_in_box"] and len(rest) == 2 and all(fr["objs"][n][2] < shida_cases.TZ + 0.03 for n in rest) \
+                and _tips_far(fr, [fr["objs"][n] for n in rest], 0.12):
+            a, b = rest
+            pa, pb = fr["objs"][a], fr["objs"][b]
+            _teleport(env, a, pb[:2] + [pa[2]], pa[3:])
+            _teleport(env, b, pa[:2] + [pb[2]], pb[3:])
+            return {"kind": kind, "swapped": rest}
+    elif kind == "swap_plates":                  # D2-5: after two items are placed, swap blue and yellow plates with contents
+        placed = [n for n in ("battery", "bottle", "card_box", "tissue") if shida_score.correct_d2(fr, n)]
+        pa_n, pb_n = dis["plates"]
+        pa, pb = fr["objs"][pa_n], fr["objs"][pb_n]
+        if len(placed) >= dis["after_placed"] and _tips_far(fr, [pa, pb], 0.15):
+            moves = []
+            for src, dst in ((pa, pb), (pb, pa)):
+                delta = np.asarray(dst[:2]) - np.asarray(src[:2])
+                for n, v in fr["objs"].items():
+                    if n in (pa_n, pb_n) or n == "table":
+                        continue
+                    if np.linalg.norm(np.asarray(v[:2]) - np.asarray(src[:2])) < 0.09 and v[2] > src[2] + 0.002:
+                        moves.append((n, _r(np.asarray(v[:2]) + delta) + [v[2] + 0.003], v[3:]))
+            _teleport(env, pa_n, pb[:3], pa[3:])
+            _teleport(env, pb_n, pa[:3], pb[3:])
+            for n, pos, q in moves:
+                _teleport(env, n, pos, q)
+            return {"kind": kind, "moved": [m[0] for m in moves]}
+    elif kind == "unstack_top":                  # D3-5: after three layers, the referee puts the top cube back on the table
+        seq = dis["order"]
+        if all(shida_score.layer_ok(fr, c, k, seq[k - 1] if k else None) for k, c in enumerate(seq[:3])) \
+                and _tips_far(fr, [fr["objs"][seq[2]]], 0.10):
+            init = F[shida_score.SETTLE]["objs"][seq[2]]
+            _teleport(env, seq[2], init[:3], init[3:])
+            return {"kind": kind, "cube": seq[2]}
+    elif kind == "recover_towel":                # D4-5: after the towel is off and the grippers left, cover half the items again
+        items = [n for n in CASE["objects"] if n not in ("box", "towel", "card", "hand_towel")]
+        nodes = np.asarray(fr["towel"] or [], dtype=float).reshape(-1, 3)
+        arms_home = fr["home"] and all(v < 0.06 for v in fr["home"].values())
+        if len(nodes) and not shida_score.towel_cover(fr, items) and (arms_home or _tips_far(fr, nodes[::7].tolist(), 0.12)) \
+                and not any(shida_score.in_box(fr, n) for n in items):
+            import torch
+            t0 = np.asarray(STATE["towel0"], dtype=float)
+            flat = t0.copy()
+            flat[:, 0] += dis["shift_x"]
+            flat[:, 2] = shida_cases.TZ + 0.06
+            towel = env.unwrapped.scene["towel"]
+            dev = "cuda:0"
+            ids = torch.tensor([0], dtype=torch.int32, device=dev)
+            towel.write_nodal_pos_to_sim_index(torch.tensor(flat[None], dtype=torch.float32, device=dev), env_ids=ids)
+            towel.write_nodal_velocity_to_sim_index(torch.zeros((1,) + flat.shape, dtype=torch.float32, device=dev), env_ids=ids)
+            return {"kind": kind, "shift_x": dis["shift_x"]}
+    return None
+
+
+# ------------------------------------------------------------------------------------------------ entry point
+def on_request(env, world: dict) -> None:
+    if CASE is None:
+        return
+    fr = _frame(world)
+    F = STATE["frames"]
+    F.append(fr)
+    if STATE["towel0"] is None and fr["towel"]:
+        nodes = np.asarray(fr["towel"], dtype=float)
+        # flat reference grid = node xy at spawn (before draping), used for the D4-5 re-cover
+        STATE["towel0"] = nodes.tolist()
+    try:
+        ev = _referee(env, F)
+    except Exception as exc:
+        ev = None
+        print(f"[shida_case] referee failed: {exc!r}", flush=True)
+    if ev:
+        STATE["disturbed"] = True
+        ev["frame"] = fr["i"]
+        fr["events"].append(ev)
+        print(f"[shida_case] DISTURB {ev}", flush=True)
+    s = shida_score.score(CASE, F)
+    home_ok = fr["home"] and all(v < 0.05 for v in fr["home"].values())
+    STATE["home_ok"] = STATE["home_ok"] + 1 if home_ok else 0
+    agent_done = os.path.exists(AGENT_DONE)
+    if (s["total"] >= s["max"] - 1e-6 and STATE["home_ok"] >= 2) or agent_done:
+        STATE["done"] = True
+    with open(TRAJ, "a") as f:
+        f.write(json.dumps(fr) + "\n")
+    tmp = SCORE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"case": CASE_ID, "frame": fr["i"], "step": fr["step"], "t": time.time(), "done": STATE["done"],
+                   "agent_done": agent_done, "disturbed": STATE["disturbed"], **s}, f)
+    os.replace(tmp, SCORE)
+
+
+def done() -> bool:
+    return bool(STATE["done"])
+
+
+# ------------------------------------------------------------------------------------------------ towel grasp assist
+# SIM-ONLY workaround (declared): PhysX surface cloth cannot be held by friction between two rigid fingertips
+# (it slides out as a small tent; surface deformables have no kinematic node targets). While a gripper that has
+# just closed on the towel stays closed, the towel nodes that were between its fingertips follow the fingertip
+# midpoint. The policy side is unchanged: the gripper must still be placed on the towel edge and closed there.
+ASSIST = {"idx": None, "left": None, "right": None, "closed_at": {"left": -1, "right": -1}, "steps": 0}
+ASSIST_R = float(os.environ.get("SHIDA_TOWEL_ASSIST_R", "0.04"))
+ASSIST_ON = os.environ.get("SHIDA_TOWEL_ASSIST", "1") == "1"
+
+
+def towel_assist(env) -> None:
+    if CASE is None or not ASSIST_ON or "towel" not in CASE["objects"]:
+        return
+    import torch
+    u = getattr(env, "unwrapped", env)
+    scene = u.scene
+    try:
+        towel = scene["towel"]
+    except Exception:
+        return
+    robot = scene["robot"]
+    if ASSIST["idx"] is None:
+        names = list(robot.body_names)
+        ASSIST["idx"] = {arm: (names.index(f"{arm}_arm_gripper_left_tip_link"), names.index(f"{arm}_arm_gripper_right_tip_link"))
+                         for arm in ("left", "right")}
+    ASSIST["steps"] += 1
+    pos = towel.data.nodal_pos_w
+    pos = (pos.torch if hasattr(pos, "torch") else pos)[0].clone()
+    held = []
+    for arm in ("left", "right"):
+        il, ir = ASSIST["idx"][arm]
+        a, b = robot.data.body_pos_w[0, il], robot.data.body_pos_w[0, ir]
+        mid, gap = (a + b) / 2, float(torch.linalg.norm(a - b))
+        if ASSIST["steps"] % 32 == 0 and float(mid[2]) < 0.80:
+            print(f"[shida_case] towel_assist gap {arm} {gap:.4f} z {float(mid[2]):.3f}", flush=True)
+        if gap > 0.045:                                  # open: release whatever was held
+            if ASSIST[arm] is not None:
+                print(f"[shida_case] towel_assist release {arm} step {ASSIST['steps']}", flush=True)
+            ASSIST[arm] = None
+            ASSIST["closed_at"][arm] = -1
+            continue
+        if ASSIST["closed_at"][arm] < 0:
+            ASSIST["closed_at"][arm] = ASSIST["steps"]
+        if ASSIST[arm] is None and ASSIST["steps"] - ASSIST["closed_at"][arm] < 60:   # only right after closing
+            d = torch.linalg.norm(pos - mid, dim=1)
+            idx = torch.nonzero(d < ASSIST_R).flatten()
+            if len(idx):
+                ASSIST[arm] = (idx, (pos[idx] - mid).clone())
+                print(f"[shida_case] towel_assist grab {arm} nodes {len(idx)} at {[round(float(x), 3) for x in mid]}", flush=True)
+        if ASSIST[arm] is not None:
+            idx, off = ASSIST[arm]
+            pos[idx] = mid + off
+            held.append(idx)
+    if held:
+        dev = pos.device
+        ids = torch.tensor([0], dtype=torch.int32, device=dev)
+        vel = towel.data.nodal_vel_w
+        vel = (vel.torch if hasattr(vel, "torch") else vel)[0].clone()
+        for idx in held:
+            vel[idx] = 0.0
+        towel.write_nodal_pos_to_sim_index(pos[None].contiguous(), env_ids=ids)
+        towel.write_nodal_velocity_to_sim_index(vel[None].contiguous(), env_ids=ids)

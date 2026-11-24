@@ -1,0 +1,175 @@
+{
+ "task": "D3",
+ "card_read": [
+  "cube_red",
+  "cube_yellow",
+  "cube_green",
+  "cube_blue"
+ ],
+ "card_truth": [
+  "cube_red",
+  "cube_yellow",
+  "cube_green",
+  "cube_blue"
+ ],
+ "stack_bottom_to_top": [
+  "cube_red",
+  "cube_yellow",
+  "cube_green",
+  "cube_blue"
+ ],
+ "objects": {
+  "cube_red": {
+   "level": 1,
+   "pos": [
+    0.5326,
+    0.0004,
+    0.7644
+   ],
+   "height_ok": true,
+   "offset_to_below_mm": 2.7
+  },
+  "cube_yellow": {
+   "level": 2,
+   "pos": [
+    0.5309,
+    -0.0002,
+    0.7889
+   ],
+   "height_ok": true,
+   "offset_to_below_mm": 1.9
+  },
+  "cube_green": {
+   "level": 3,
+   "pos": [
+    0.5299,
+    -0.0012,
+    0.8135
+   ],
+   "height_ok": true,
+   "offset_to_below_mm": 1.4
+  },
+  "cube_blue": {
+   "level": 4,
+   "pos": [
+    0.5286,
+    -0.0006,
+    0.8383
+   ],
+   "height_ok": true,
+   "offset_to_below_mm": 1.4
+  }
+ },
+ "success": true,
+ "sim_time": 44.2,
+ "events": [
+  {
+   "action": "read_card",
+   "bars": [
+    "red",
+    "yellow",
+    "green",
+    "blue"
+   ],
+   "order": [
+    "cube_red",
+    "cube_yellow",
+    "cube_green",
+    "cube_blue"
+   ],
+   "t": 2.5
+  },
+  {
+   "action": "grasp",
+   "side": "left",
+   "obj": "cube_red",
+   "ok": true,
+   "gap": 0.0243,
+   "t": 7.1
+  },
+  {
+   "action": "touch",
+   "side": "left",
+   "z": 0.7679,
+   "with_": [
+    "plate_pink"
+   ],
+   "t": 11.02
+  },
+  {
+   "action": "stacked",
+   "obj": "cube_red",
+   "level": 1,
+   "t": 12.32
+  },
+  {
+   "action": "grasp",
+   "side": "left",
+   "obj": "cube_yellow",
+   "ok": true,
+   "gap": 0.0243,
+   "t": 16.62
+  },
+  {
+   "action": "touch",
+   "side": "left",
+   "z": 0.7923,
+   "with_": [
+    "cube_red"
+   ],
+   "t": 20.56
+  },
+  {
+   "action": "stacked",
+   "obj": "cube_yellow",
+   "level": 2,
+   "t": 21.86
+  },
+  {
+   "action": "grasp",
+   "side": "right",
+   "obj": "cube_green",
+   "ok": true,
+   "gap": 0.0243,
+   "t": 26.16
+  },
+  {
+   "action": "touch",
+   "side": "right",
+   "z": 0.8174,
+   "with_": [
+    "cube_yellow"
+   ],
+   "t": 30.1
+  },
+  {
+   "action": "stacked",
+   "obj": "cube_green",
+   "level": 3,
+   "t": 31.4
+  },
+  {
+   "action": "grasp",
+   "side": "right",
+   "obj": "cube_blue",
+   "ok": true,
+   "gap": 0.0243,
+   "t": 35.7
+  },
+  {
+   "action": "touch",
+   "side": "right",
+   "z": 0.8418,
+   "with_": [
+    "cube_green"
+   ],
+   "t": 39.66
+  },
+  {
+   "action": "stacked",
+   "obj": "cube_blue",
+   "level": 4,
+   "t": 40.96
+  }
+ ]
+}

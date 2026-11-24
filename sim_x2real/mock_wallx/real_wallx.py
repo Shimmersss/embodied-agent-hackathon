@@ -1,0 +1,235 @@
+"""Bridge: X2Real native WALLX protocol (what the gateway / agent_proxy speak) <-> real WALLX public API.
+
+Listens where mock_wallx.py would (ws://127.0.0.1:<port>, default 8003) and forwards every request to
+wss://maas-api.x2robot.com/v1/vla/wallx (public_v2, embodiment quanta_x1_pro/gripper-g, sync mode).
+
+Conversions (sim side is ManaEnv's ex001 whole-body wire):
+  sim follow1_pos(left)/follow2_pos(right)[7] = xyz offset from the reset-home EE pose in lift_link frame
+      + euler_xyz of (R * R_home^-1) + gripper 0 (closed) .. 1 (open)
+  API state/actions = absolute gripper_base_link pose in the robot base frame (m, rad; rpy with
+      R = Rz(yaw) Ry(pitch) Rx(roll) = scipy "xyz") + gripper 0 .. 1.526 (G gripper).
+  Frame (WALLX_FRAME): "lift" (default) = lift_link frame, home EE ~(0.349, +-0.266, 0.181). The API's training
+  workspace for ex_normal is x [-0.12, 0.90], y [-0.72, 0.72], z [-0.25, 0.85]; the floor-based "base" frame
+  (home z 0.917) is flagged state_coordinate_origin_ood, so it is kept only for comparison.
+Head, lift and base stay where they are (return_body all false); WALLX moves only the arms.
+"Return both arms to the home position." is not sent to WALLX: the bridge moves both arms back to the reset
+pose itself (speed-limited), like the real robot client's homing command.
+
+Key: $WALLX_KEY_FILE (default /home/chase/LZX/shida/agent/.wallx_key). It is never logged.
+Log: $WALLX_LOG (jsonl, one line per request).
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import sys
+import time
+
+import msgpack
+import msgpack_numpy
+import numpy as np
+from scipy.spatial.transform import Rotation as R
+from websockets.sync.client import connect
+from websockets.sync.server import serve
+
+URL = os.environ.get("WALLX_ENDPOINT", "wss://maas-api.x2robot.com/v1/vla/wallx")
+KEY_FILE = os.environ.get("WALLX_KEY_FILE", "/home/chase/LZX/shida/agent/.wallx_key")
+EMBODIMENT = os.environ.get("WALLX_EMBODIMENT", "quanta_x1_pro/gripper-g")
+GRIP_MAX = 4.6 if EMBODIMENT.endswith("gripper-h") else 1.526
+LOG = os.environ.get("WALLX_LOG", "/home/chase/LZX/shida/state/wallx_log.jsonl")
+H = 32
+HOME = {"left": np.array([0.34902, 0.266, 0.181]), "right": np.array([0.34902, -0.266, 0.181])}  # lift frame
+LIFT_X, LIFT_Z0 = -0.0389, 0.3585          # lift_link in base frame = (LIFT_X, 0, LIFT_Z0 + lift joint)
+FRAME = os.environ.get("WALLX_FRAME", "lift")
+HOME_INST = "Return both arms to the home position."
+HOME_VMAX, HOME_WMAX, DT = 0.20, 1.2, 1.0 / 30.0
+# Head and lift are commanded to the same fixed pose the mock uses: head pitched down 0.45 rad so the head
+# camera sees the table (it starts level and would show only the far wall), lift at 0.379 m.
+HEAD_CMD = np.array([0.0, float(os.environ.get("SHIDA_HEAD_PITCH", "0.45"))])
+LIFT_CMD = float(os.environ.get("SHIDA_LIFT", "0.379"))
+# Rows the sim executes per chunk (policy execute_horizon). Below 32 the bridge uses training-time RTC: the next
+# request carries the previous chunk (row 0 + the rows not executed yet) so the new chunk continues it smoothly.
+# The sim pauses during inference, so no rows run meanwhile: inference_delay 1 and execution starts at row 0.
+EXEC = int(os.environ.get("WALLX_EXEC", "32"))
+USE_RTC = EXEC <= H - 2 and os.environ.get("WALLX_RTC", "1") != "0"
+RTC = {"inst": None, "prev": None}
+ARMS = (("left", "follow1_pos", "left_ee"), ("right", "follow2_pos", "right_ee"))
+
+
+def log(**kw):
+    kw["t"] = round(time.time(), 3)
+    try:
+        with open(LOG, "a") as f:
+            f.write(json.dumps(kw) + "\n")
+    except OSError:
+        pass
+
+
+def offset(lift: float) -> np.ndarray:
+    return np.array([LIFT_X, 0.0, LIFT_Z0 + lift]) if FRAME == "base" else np.zeros(3)
+
+
+def sim_to_api(row: np.ndarray, arm: str, lift: float) -> dict:
+    row = np.asarray(row, float).reshape(-1)
+    pos = offset(lift) + HOME[arm] + row[0:3]
+    rpy = R.from_euler("xyz", row[3:6]).as_euler("xyz")       # home rotation is identity
+    return {"position": pos.tolist(), "rotation_rpy": rpy.tolist(), "gripper": float(np.clip(row[6], 0, 1) * GRIP_MAX)}
+
+
+def api_to_sim(block: dict, arm: str, lift: float) -> np.ndarray:
+    p = np.asarray(block["position"], float).reshape(-1, 3)
+    rpy = np.asarray(block["rotation_rpy"], float).reshape(-1, 3)
+    g = np.asarray(block["gripper"], float).reshape(-1)
+    n = min(len(p), len(rpy), len(g))
+    out = np.zeros((n, 7), np.float32)
+    out[:, 0:3] = p[:n] - offset(lift) - HOME[arm]
+    out[:, 3:6] = R.from_euler("xyz", rpy[:n]).as_euler("xyz")
+    out[:, 6] = np.clip(g[:n] / GRIP_MAX, 0.0, 1.0)
+    return out
+
+
+def _jpeg(v):
+    if isinstance(v, (bytes, bytearray)):
+        return bytes(v)
+    s = str(v)
+    if s.startswith("data:"):
+        s = s.split(",", 1)[1]
+    return base64.b64decode(s)
+
+
+class Api:
+    def __init__(self):
+        self.ws = None
+        self.key = open(KEY_FILE).read().strip()
+
+    def _connect(self):
+        self.close()
+        self.ws = connect(URL, additional_headers={"Authorization": "Bearer " + self.key}, max_size=None,
+                          open_timeout=30, compression=None, ping_interval=None)
+        meta = msgpack.unpackb(self.ws.recv(timeout=30), raw=False, object_hook=msgpack_numpy.decode)
+        log(event="api_connect", model=meta.get("model"), version=meta.get("model_version"))
+
+    def infer(self, payload):
+        last = None
+        for attempt in range(4):
+            try:
+                if self.ws is None:
+                    self._connect()
+                self.ws.send(msgpack.packb(payload, use_bin_type=True, default=msgpack_numpy.encode))
+                return msgpack.unpackb(self.ws.recv(timeout=90), raw=False, object_hook=msgpack_numpy.decode)
+            except Exception as exc:     # 502 / timeouts: reconnect and retry
+                last = exc
+                log(event="api_retry", attempt=attempt, err=f"{type(exc).__name__}: {str(exc)[:160]}")
+                self.close()
+                time.sleep(2 + 3 * attempt)
+        raise RuntimeError(f"WALLX API failed: {last}")
+
+    def close(self):
+        if self.ws is not None:
+            try:
+                self.ws.close()
+            except Exception:
+                pass
+            self.ws = None
+
+
+API = None
+
+
+def hold(state, lift, head):
+    """Keep every arm where it is now (used for the conformance check and when the API is unreachable)."""
+    resp = {}
+    for arm, field, _ in ARMS:
+        row = np.asarray(state.get(field, np.r_[np.zeros(6), 1.0]), np.float32).reshape(-1)[:7]
+        resp[field] = np.tile(row, (H, 1))
+    resp.update(velocity_decomposed_odom=np.zeros((H, 3), np.float32), lift=np.full((H, 1), LIFT_CMD, np.float32),
+                head_pos=np.tile(HEAD_CMD.astype(np.float32), (H, 1)))
+    return resp
+
+
+def go_home(state, lift, head):
+    """Speed-limited straight move of both arms back to the reset pose (sim offsets -> 0); gripper kept."""
+    out = hold(state, lift, head)
+    for arm, field, _ in ARMS:
+        s = np.asarray(state[field], float).reshape(-1)[:7]
+        dist = float(np.linalg.norm(s[:3]))
+        rot = R.from_euler("xyz", s[3:6])
+        ang = rot.magnitude()
+        frac = min(1.0, HOME_VMAX * H * DT / max(dist, 1e-9), HOME_WMAX * H * DT / max(ang, 1e-9))
+        for i in range(H):
+            k = frac * (i + 1) / H
+            out[field][i, 0:3] = s[:3] * (1 - k)
+            out[field][i, 3:6] = R.from_rotvec(rot.as_rotvec() * (1 - k)).as_euler("xyz")
+            out[field][i, 6] = s[6]
+    return out
+
+
+def handle(req):
+    state = req.get("state") or {}
+    lift = float(np.asarray(state.get("lift", [0.379]), float).reshape(-1)[0])
+    head = np.asarray(state.get("head_pos", [0.0, 0.45]), float).reshape(-1)[:2]
+    inst = (req.get("instruction") or "").strip()
+    if not inst or inst == "conformance check":
+        RTC["prev"] = None
+        return hold(state, lift, head)
+    if inst.split(":", 1)[-1].strip() == HOME_INST:     # also "Try again: Return both arms ..."
+        RTC["prev"] = None
+        return go_home(state, lift, head)
+    views = req.get("views") or {}
+    payload = {
+        "embodiment": EMBODIMENT, "normalization": "provided", "instruction": inst,
+        "observation": {
+            "images": {"front": _jpeg(views["camera_front"]), "left_wrist": _jpeg(views["camera_left"]),
+                       "right_wrist": _jpeg(views["camera_right"])},
+            "state": {api: sim_to_api(state[field], arm, lift) for arm, field, api in ARMS},
+        },
+        "return_body": {"car_pose": False, "head_pose": False, "lift": False},
+    }
+    rtc = bool(USE_RTC and RTC["prev"] is not None and RTC["inst"] == inst)
+    if rtc:
+        payload.update(use_rtc=True, inference_delay=1, prev_action_chunk={
+            arm: {k: [v[0]] + list(v[EXEC:]) for k, v in blk.items()} for arm, blk in RTC["prev"].items()})
+    t0 = time.time()
+    try:
+        resp = API.infer(payload)
+    except Exception as exc:
+        log(event="api_down", instruction=inst, err=str(exc)[:200])
+        return hold(state, lift, head)
+    ms = round((time.time() - t0) * 1000)
+    if not isinstance(resp, dict) or "error" in resp:
+        RTC["prev"] = None
+        log(event="api_error", instruction=inst, ms=ms, error=(resp or {}).get("error") if isinstance(resp, dict) else str(resp)[:200])
+        return hold(state, lift, head)
+    RTC["inst"] = inst
+    RTC["prev"] = {api: {k: np.asarray(resp["actions"][api][k], float).tolist()
+                         for k in ("position", "rotation_rpy", "gripper")} for _, _, api in ARMS}
+    out = hold(state, lift, head)
+    summary = {}
+    for arm, field, api in ARMS:
+        rows = api_to_sim(resp["actions"][api], arm, lift)
+        chunk = np.repeat(rows[-1:], H, axis=0)
+        chunk[:min(H, len(rows))] = rows[:H]
+        out[field] = chunk
+        s = np.asarray(state[field], float).reshape(-1)
+        summary[arm] = {"state": np.round(s, 3).tolist(), "first": np.round(chunk[0], 3).tolist(),
+                        "last": np.round(chunk[-1], 3).tolist(),
+                        "travel_cm": round(float(np.linalg.norm(chunk[-1, :3] - s[:3])) * 100, 1)}
+    log(event="chunk", instruction=inst, ms=ms, rtc=rtc, rtc_info=resp.get("rtc"), valid_rows=resp.get("valid_rows"),
+        warnings=resp.get("input_warnings") or None, grip_check=resp.get("grip_check"), **summary)
+    return out
+
+
+def handler(ws):
+    ws.send(msgpack.packb({"server": "real_wallx_bridge", "action_horizon": H}))
+    for raw in ws:
+        req = msgpack.unpackb(raw, object_hook=msgpack_numpy.decode)
+        ws.send(msgpack.packb(handle(req), default=msgpack_numpy.encode))
+
+
+if __name__ == "__main__":
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8003
+    API = Api()
+    log(event="bridge_start", port=port, embodiment=EMBODIMENT, frame=FRAME, exec_rows=EXEC, rtc=USE_RTC)
+    with serve(handler, "127.0.0.1", port, max_size=None, compression=None) as s:
+        s.serve_forever()

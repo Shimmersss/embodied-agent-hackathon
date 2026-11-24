@@ -1,0 +1,144 @@
+{
+ "task": "D5",
+ "card_read": [
+  "towel_white",
+  "towel_pink"
+ ],
+ "card_truth": [
+  "towel_white",
+  "towel_pink"
+ ],
+ "towels": {
+  "towel_white": {
+   "folded_extent_xy": [
+    0.265,
+    0.353
+   ],
+   "frac_vertices_in_box": 0.767,
+   "frac_vertices_in_box_footprint": 0.907,
+   "frac_vertices_below_rim": 0.58
+  },
+  "towel_pink": {
+   "folded_extent_xy": [
+    0.2,
+    0.361
+   ],
+   "frac_vertices_in_box": 0.15,
+   "frac_vertices_in_box_footprint": 0.787,
+   "frac_vertices_below_rim": 0.0
+  }
+ },
+ "success": false,
+ "sim_time": 144.8,
+ "events": [
+  {
+   "action": "read_card",
+   "bars": [
+    "white",
+    "pink"
+   ],
+   "order": [
+    "towel_white",
+    "towel_pink"
+   ],
+   "t": 6.8
+  },
+  {
+   "action": "corners",
+   "towel": "towel_white",
+   "c1": 275,
+   "c2": 299,
+   "p1": [
+    0.696,
+    0.412,
+    0.756
+   ],
+   "p2": [
+    0.823,
+    0.312,
+    0.756
+   ],
+   "t": 29.3
+  },
+  {
+   "action": "spread",
+   "towel": "towel_white",
+   "extent": [
+    0.31,
+    0.739
+   ],
+   "area_ratio": 0.93,
+   "t": 38.5
+  },
+  {
+   "action": "folded",
+   "towel": "towel_white",
+   "extent_xy": [
+    0.265,
+    0.353
+   ],
+   "t": 60.0
+  },
+  {
+   "action": "lift_folded",
+   "held_left": 8,
+   "held_right": 8,
+   "t": 64.08
+  },
+  {
+   "action": "in_box",
+   "towel": "towel_white",
+   "frac": 0.767,
+   "t": 75.78
+  },
+  {
+   "action": "corners",
+   "towel": "towel_pink",
+   "c1": 24,
+   "c2": 0,
+   "p1": [
+    0.882,
+    -0.518,
+    0.755
+   ],
+   "p2": [
+    0.814,
+    -0.231,
+    0.756
+   ],
+   "t": 96.78
+  },
+  {
+   "action": "spread",
+   "towel": "towel_pink",
+   "extent": [
+    0.342,
+    0.724
+   ],
+   "area_ratio": 1.01,
+   "t": 105.98
+  },
+  {
+   "action": "folded",
+   "towel": "towel_pink",
+   "extent_xy": [
+    0.2,
+    0.361
+   ],
+   "t": 127.48
+  },
+  {
+   "action": "lift_folded",
+   "held_left": 8,
+   "held_right": 8,
+   "t": 131.56
+  },
+  {
+   "action": "in_box",
+   "towel": "towel_pink",
+   "frac": 0.15,
+   "t": 143.26
+  }
+ ],
+ "result_note": "两条毛巾均已按色序（白→粉）铺平、对折两次并放入收纳盒。白色毛巾 90.7% 的顶点位于盒子范围内；粉色毛巾叠在白色毛巾上方，78.7% 位于盒子范围内，未达到本仿真设定的 85% 判定线（success=false）。原因：折叠后长约 36 cm，收纳盒长 25 cm，仿真布料不可压缩，第二条毛巾两端超出盒沿。视频结尾字幕已改为如实描述。"
+}

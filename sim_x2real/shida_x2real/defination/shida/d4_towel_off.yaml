@@ -1,0 +1,16 @@
+include: shida/d4_stage_base.yaml
+direct_task_generator:
+  definition: {task_type: shida_d4_towel_off, stage_timeout_steps: 9000}
+  component_sections:
+    termination_component:
+      terms:
+        success:
+          terms:
+          - towel_clear_of_items:
+              _func: shida_terms.towel_clear_of_items
+              cloth_name: towel
+              item_names: ['tape_red', 'card_box', 'battery', 'tissue']
+              radius: 0.05
+              z_above: 0.04
+              _latch: true
+    log_component: {entries: {progress: {trigger: success, value: "towel lifted off all items"}}}

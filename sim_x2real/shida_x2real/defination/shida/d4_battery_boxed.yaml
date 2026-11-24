@@ -1,0 +1,19 @@
+include: shida/d4_stage_base.yaml
+direct_task_generator:
+  definition: {task_type: shida_d4_battery_boxed, stage_timeout_steps: 9000}
+  component_sections:
+    termination_component:
+      terms:
+        success:
+          terms:
+          - battery_in_box:
+              _func: object_position_in_zone
+              object_cfg: battery
+              reference_cfg: box
+              reference_footprint_zone: true
+              xy_inset_ratio: 0.05
+              z_range: [-0.0100, 0.1000]
+              velocity_threshold: 0.05
+              consecutive_steps: 15
+              _latch: true
+    log_component: {entries: {progress: {trigger: success, value: "battery in box"}}}

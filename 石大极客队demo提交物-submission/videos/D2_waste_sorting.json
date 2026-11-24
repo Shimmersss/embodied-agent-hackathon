@@ -1,0 +1,138 @@
+{
+ "task": "D2",
+ "recognised": {
+  "bottle": "bottle/recyclable",
+  "card_box": "card_box/recyclable",
+  "battery": "battery/hazardous",
+  "tissue": "tissue/other"
+ },
+ "objects": {
+  "bottle": {
+   "expected": "plate_blue",
+   "pos": [
+    0.609,
+    0.26,
+    0.752
+   ],
+   "on_correct_plate": true,
+   "upright": true
+  },
+  "card_box": {
+   "expected": "plate_blue",
+   "pos": [
+    0.55,
+    0.261,
+    0.768
+   ],
+   "on_correct_plate": true,
+   "upright": true
+  },
+  "battery": {
+   "expected": "plate_red",
+   "pos": [
+    0.613,
+    0.015,
+    0.767
+   ],
+   "on_correct_plate": true,
+   "upright": true
+  },
+  "tissue": {
+   "expected": "plate_yellow",
+   "pos": [
+    0.583,
+    -0.257,
+    0.762
+   ],
+   "on_correct_plate": true,
+   "upright": true
+  }
+ },
+ "success": true,
+ "sim_time": 42.5,
+ "events": [
+  {
+   "action": "recognise",
+   "items": {
+    "bottle": "bottle/recyclable",
+    "card_box": "card_box/recyclable",
+    "battery": "battery/hazardous",
+    "tissue": "tissue/other"
+   },
+   "plates": {
+    "recyclable": "blue",
+    "hazardous": "red",
+    "other": "yellow"
+   },
+   "t": 2.5
+  },
+  {
+   "action": "grasp",
+   "side": "left",
+   "obj": "bottle",
+   "ok": true,
+   "gap": 0.0454,
+   "t": 7.6
+  },
+  {
+   "action": "touch",
+   "side": "left",
+   "z": 0.8745,
+   "with_": [
+    "plate_blue"
+   ],
+   "t": 11.42
+  },
+  {
+   "action": "grasp",
+   "side": "right",
+   "obj": "tissue",
+   "ok": true,
+   "gap": 0.0544,
+   "t": 16.82
+  },
+  {
+   "action": "touch",
+   "side": "right",
+   "z": 0.7662,
+   "with_": [
+    "plate_yellow"
+   ],
+   "t": 20.64
+  },
+  {
+   "action": "grasp",
+   "side": "left",
+   "obj": "card_box",
+   "ok": true,
+   "gap": 0.0577,
+   "t": 26.04
+  },
+  {
+   "action": "touch",
+   "side": "left",
+   "z": 0.7781,
+   "with_": [
+    "plate_blue"
+   ],
+   "t": 29.56
+  },
+  {
+   "action": "grasp",
+   "side": "right",
+   "obj": "battery",
+   "ok": true,
+   "gap": 0.0321,
+   "t": 34.96
+  },
+  {
+   "action": "touch",
+   "side": "right",
+   "z": 0.7689,
+   "with_": [
+    "plate_red"
+   ],
+   "t": 38.74
+  }
+ ]
+}

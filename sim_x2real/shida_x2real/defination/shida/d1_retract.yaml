@@ -1,0 +1,52 @@
+include: shida/d1_stage_base.yaml
+direct_task_generator:
+  definition: {task_type: shida_d1_retract, stage_success_min_steps: 0, stage_timeout_steps: 9000}
+  component_sections:
+    termination_component:
+      terms:
+        success:
+          terms:
+          - arms_retracted:
+              _func: articulation_joints_near_default
+              asset_cfg: robot
+              joint_names: [left_arm_joint1, left_arm_joint2, left_arm_joint3, left_arm_joint4, left_arm_joint5, left_arm_joint6,
+                            right_arm_joint1, right_arm_joint2, right_arm_joint3, right_arm_joint4, right_arm_joint5, right_arm_joint6]
+              atol: 0.3
+              consecutive_steps: 10
+          - tape_red_still_in_box:
+              _func: object_position_in_zone
+              object_cfg: tape_red
+              reference_cfg: box
+              reference_footprint_zone: true
+              xy_inset_ratio: 0.05
+              z_range: [-0.0100, 0.1000]
+              velocity_threshold: 0.05
+              consecutive_steps: 1
+          - tape_black_still_in_box:
+              _func: object_position_in_zone
+              object_cfg: tape_black
+              reference_cfg: box
+              reference_footprint_zone: true
+              xy_inset_ratio: 0.05
+              z_range: [-0.0100, 0.1000]
+              velocity_threshold: 0.05
+              consecutive_steps: 1
+          - tape_dirty_yellow_still_in_box:
+              _func: object_position_in_zone
+              object_cfg: tape_dirty_yellow
+              reference_cfg: box
+              reference_footprint_zone: true
+              xy_inset_ratio: 0.05
+              z_range: [-0.0100, 0.1000]
+              velocity_threshold: 0.05
+              consecutive_steps: 1
+          - tape_purple_still_in_box:
+              _func: object_position_in_zone
+              object_cfg: tape_purple
+              reference_cfg: box
+              reference_footprint_zone: true
+              xy_inset_ratio: 0.05
+              z_range: [-0.0100, 0.1000]
+              velocity_threshold: 0.05
+              consecutive_steps: 1
+    log_component: {entries: {progress: {trigger: success, value: "arms home, result kept"}}}

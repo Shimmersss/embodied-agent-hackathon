@@ -1,0 +1,19 @@
+include: shida/d2_stage_base.yaml
+direct_task_generator:
+  definition: {task_type: shida_d2_tissue, stage_timeout_steps: 9000}
+  component_sections:
+    termination_component:
+      terms:
+        success:
+          terms:
+          - tissue_on_yellow:
+              _func: object_position_in_zone
+              object_cfg: tissue
+              reference_cfg: plate_yellow
+              x_range: [-0.07, 0.07]
+              y_range: [-0.07, 0.07]
+              z_range: [0.0000, 0.0300]
+              velocity_threshold: 0.05
+              consecutive_steps: 15
+              _latch: true
+    log_component: {entries: {progress: {trigger: success, value: "tissue on yellow plate"}}}

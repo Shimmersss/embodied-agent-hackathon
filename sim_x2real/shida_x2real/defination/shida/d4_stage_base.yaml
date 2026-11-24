@@ -1,0 +1,11 @@
+direct_task_generator:
+  definition:
+    task_type: shida_d4_stage_base
+    episode_length_s: 3600.0
+    max_steps_per_episode: 100000
+    prompt: "Lift the towel off the items and leave it on one side of the table, then put all four items (red tape, playing-card box, battery, tissue pack) into the brown box."
+  component_sections:
+    instruction_component: {instruction: "Lift the towel off the items and leave it on one side of the table, then put all four items (red tape, playing-card box, battery, tissue pack) into the brown box.", topic: shida_d4}
+    termination_component: {terms: {mdp.time_out: {time_out: true}}}
+    event_component: {terms: {mdp.reset_scene_to_default: {mode: reset, reset_joint_targets: true}}}
+    viewer_component: {terms: {look_at_object: {lookat_object: towel, offset: [-1.0, 0.0, 1.0]}}}

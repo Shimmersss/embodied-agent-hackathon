@@ -1,0 +1,114 @@
+data_center:
+  type: default_data_center
+task_factory:
+  type: default_task_factory
+scene_factory:
+  type: default_scene_factory
+  scene_runtime:
+    include: runtime/timestep/normal.yaml
+  render_settings:
+    include: runtime/renderer/x2bench_realtime.yaml
+    enable_dlssg: false
+    dlssg_multiplier: null
+robot_factory:
+  type: default_robot_factory
+assembly_factory:
+  type: default_assembly_factory
+rollout_factory: {}
+pipeline:
+  pipeline_runtime:
+    include: shida/physx_gpu.yaml
+    stream_viewports:
+      include: runtime/viewport/three_camera_stream_layout.yaml
+      cameras:
+      - left_wrist_camera
+      - name: head_camera
+        width: 960
+        height: 540
+      - right_wrist_camera
+  pipeline_dag:
+    nodes:
+    - pipeline_dag_node:
+        cfg_key: data_center
+        orders:
+        - output
+    - pipeline_dag_node:
+        cfg_key: task_factory
+        orders:
+        - task_orders
+        after:
+        - data_center
+        deps:
+          data_center: data_center
+    - pipeline_dag_node:
+        cfg_key: scene_factory
+        orders:
+        - scene_orders
+        after:
+        - data_center
+        deps:
+          data_center: data_center
+    - pipeline_dag_node:
+        cfg_key: robot_factory
+        orders:
+        - robot_orders
+        after:
+        - data_center
+        deps:
+          data_center: data_center
+        runtime: pipeline_runtime
+    - pipeline_dag_node:
+        cfg_key: assembly_factory
+        orders:
+        - assembly_orders
+        after:
+        - task_factory
+        - scene_factory
+        - robot_factory
+        deps:
+          data_center: data_center
+          task_factory: task_factory
+        runtime: pipeline_runtime
+    - pipeline_dag_node:
+        cfg_key: rollout_factory
+        orders:
+        - rollout
+        after:
+        - assembly_factory
+        deps:
+          data_center: data_center
+          assembly_factory: assembly_factory
+        foreach: env_ref
+robot_orders:
+- robot_generator:
+    include: robot/ex001_wholebody_g.yaml
+    name: EX001-WB-G
+    asset_name: ex001
+    gripper_variant: G
+scene_orders:
+- include: shida/case_d4c3_scene.yaml
+task_orders:
+- include: shida/case_d4c3_task.yaml
+assembly_orders:
+- assembly_generator:
+    name: shida_quanta_d4c3_env
+    scene_generator_name: shida_d4c3_scene
+    robot_generator_name: EX001-WB-G
+    task_generator_name: shida_d4c3
+    num_envs: 1
+rollout:
+- env_ref: shida_quanta_d4c3_env
+  num_episodes: 1
+  episode_length_s: 480
+  max_steps: 14400
+  num_parallel_envs: 1
+  show_evaluation_overlay: true
+  planner:
+    PolicyPlanner:
+      policy_cfg:
+        include: shida/policy_wallx_quanta_b.yaml
+output:
+- type: benchmark
+  save_path: /home/chase/LZX/outputs/shida_d4c3_b
+  report_format: json
+  record_video: true

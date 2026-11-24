@@ -1,0 +1,56 @@
+include: shida/d4_stage_base.yaml
+direct_task_generator:
+  definition: {task_type: shida_d4_tissue_boxed_all_kept, stage_timeout_steps: 9000}
+  component_sections:
+    termination_component:
+      terms:
+        success:
+          terms:
+          - tape_red_in_box_final:
+              _func: object_position_in_zone
+              object_cfg: tape_red
+              reference_cfg: box
+              reference_footprint_zone: true
+              xy_inset_ratio: 0.05
+              z_range: [-0.0100, 0.1000]
+              velocity_threshold: 0.05
+              consecutive_steps: 15
+              _latch: true
+          - card_box_in_box_final:
+              _func: object_position_in_zone
+              object_cfg: card_box
+              reference_cfg: box
+              reference_footprint_zone: true
+              xy_inset_ratio: 0.05
+              z_range: [-0.0100, 0.1000]
+              velocity_threshold: 0.05
+              consecutive_steps: 15
+              _latch: true
+          - battery_in_box_final:
+              _func: object_position_in_zone
+              object_cfg: battery
+              reference_cfg: box
+              reference_footprint_zone: true
+              xy_inset_ratio: 0.05
+              z_range: [-0.0100, 0.1000]
+              velocity_threshold: 0.05
+              consecutive_steps: 15
+              _latch: true
+          - tissue_in_box_final:
+              _func: object_position_in_zone
+              object_cfg: tissue
+              reference_cfg: box
+              reference_footprint_zone: true
+              xy_inset_ratio: 0.05
+              z_range: [-0.0100, 0.1000]
+              velocity_threshold: 0.05
+              consecutive_steps: 15
+              _latch: true
+          - towel_still_clear:
+              _func: shida_terms.towel_clear_of_items
+              cloth_name: towel
+              item_names: ['tape_red', 'card_box', 'battery', 'tissue']
+              radius: 0.05
+              z_above: 0.04
+              _latch: true
+    log_component: {entries: {progress: {trigger: success, value: "tissue in box; all four in box, towel off"}}}

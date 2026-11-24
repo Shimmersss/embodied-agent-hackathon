@@ -1,0 +1,6 @@
+# organiser demo (official/participant-guide-demo/participant-guide/requirements.txt) + Pillow for the agent
+websockets>=15,<18
+msgpack>=1.0,<2
+msgpack-numpy>=0.4.8,<0.5
+numpy>=1.26,<3
+Pillow>=10

@@ -1,0 +1,137 @@
+{
+ "task": "D4",
+ "uncovered": true,
+ "still_covered_after_uncover": [],
+ "objects": {
+  "tape_red": {
+   "pos": [
+    0.444,
+    -0.362,
+    0.764
+   ],
+   "in_box": true
+  },
+  "battery": {
+   "pos": [
+    0.445,
+    -0.291,
+    0.77
+   ],
+   "in_box": true
+  },
+  "tissue": {
+   "pos": [
+    0.565,
+    -0.402,
+    0.781
+   ],
+   "in_box": true
+  },
+  "card_box": {
+   "pos": [
+    0.564,
+    -0.332,
+    0.763
+   ],
+   "in_box": true
+  }
+ },
+ "towel_vertices_over_box": 0,
+ "success": true,
+ "sim_time": 57.2,
+ "events": [
+  {
+   "action": "corners",
+   "left": [
+    0.38,
+    0.17,
+    0.756
+   ],
+   "right": [
+    0.383,
+    -0.169,
+    0.756
+   ],
+   "t": 3.5
+  },
+  {
+   "action": "cloth_grasp",
+   "left": 2,
+   "right": 2,
+   "t": 6.7
+  },
+  {
+   "action": "uncover_check",
+   "still_covered": [],
+   "t": 19.0
+  },
+  {
+   "action": "grasp",
+   "side": "right",
+   "obj": "tape_red",
+   "ok": true,
+   "gap": 0.0896,
+   "t": 23.1
+  },
+  {
+   "action": "touch",
+   "side": "right",
+   "z": 0.7685,
+   "with_": [
+    "box"
+   ],
+   "t": 27.64
+  },
+  {
+   "action": "grasp",
+   "side": "right",
+   "obj": "battery",
+   "ok": true,
+   "gap": 0.0322,
+   "t": 31.84
+  },
+  {
+   "action": "touch",
+   "side": "right",
+   "z": 0.795,
+   "with_": [
+    "tape_red"
+   ],
+   "t": 35.74
+  },
+  {
+   "action": "grasp",
+   "side": "right",
+   "obj": "tissue",
+   "ok": true,
+   "gap": 0.0196,
+   "t": 39.94
+  },
+  {
+   "action": "touch",
+   "side": "right",
+   "z": 0.7682,
+   "with_": [
+    "box"
+   ],
+   "t": 44.46
+  },
+  {
+   "action": "grasp",
+   "side": "right",
+   "obj": "card_box",
+   "ok": true,
+   "gap": 0.0578,
+   "t": 48.66
+  },
+  {
+   "action": "touch",
+   "side": "right",
+   "z": 0.7681,
+   "with_": [
+    "box"
+   ],
+   "t": 53.18
+  }
+ ]
+}

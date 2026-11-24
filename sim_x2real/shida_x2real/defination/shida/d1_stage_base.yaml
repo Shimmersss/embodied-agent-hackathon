@@ -1,0 +1,11 @@
+direct_task_generator:
+  definition:
+    task_type: shida_d1_stage_base
+    episode_length_s: 3600.0
+    max_steps_per_episode: 100000
+    prompt: "Put the tape rolls into the brown box in the card's colour order from top to bottom - red, black, earth yellow, purple."
+  component_sections:
+    instruction_component: {instruction: "Put the tape rolls into the brown box in the card's colour order from top to bottom - red, black, earth yellow, purple.", topic: shida_d1}
+    termination_component: {terms: {mdp.time_out: {time_out: true}}}
+    event_component: {terms: {mdp.reset_scene_to_default: {mode: reset, reset_joint_targets: true}}}
+    viewer_component: {terms: {look_at_object: {lookat_object: box, offset: [-1.0, 0.0, 1.0]}}}

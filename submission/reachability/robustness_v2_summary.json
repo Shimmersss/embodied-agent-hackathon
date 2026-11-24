@@ -1,0 +1,271 @@
+[
+ {
+  "demo": "D1",
+  "arm": "right",
+  "pose": "抓抽屉把手 (0.43,-0.08)",
+  "kind": "push",
+  "thr": 15,
+  "G": {
+   "base_tilt": 6.4,
+   "joint_margin": 0.0,
+   "safe_cm": 10,
+   "fail_dirs_10cm": [],
+   "yaw20_ok": true,
+   "verdict": "宽裕(±10cm)"
+  },
+  "H": {
+   "base_tilt": 6.4,
+   "joint_margin": 0.0,
+   "safe_cm": 10,
+   "fail_dirs_10cm": [],
+   "yaw20_ok": true,
+   "verdict": "宽裕(±10cm)"
+  }
+ },
+ {
+  "demo": "D1",
+  "arm": "right",
+  "pose": "拉开抽屉 (0.33,-0.08)",
+  "kind": "push",
+  "thr": 15,
+  "G": {
+   "base_tilt": 5.6,
+   "joint_margin": 0.0,
+   "safe_cm": 5,
+   "fail_dirs_10cm": [
+    "后移"
+   ],
+   "yaw20_ok": false,
+   "verdict": "够用(±5cm)，转 20° 失败"
+  },
+  "H": {
+   "base_tilt": 8.1,
+   "joint_margin": 0.0,
+   "safe_cm": 10,
+   "fail_dirs_10cm": [],
+   "yaw20_ok": true,
+   "verdict": "宽裕(±10cm)"
+  }
+ },
+ {
+  "demo": "D1",
+  "arm": "left",
+  "pose": "取物区远角 (0.50, 0.35)",
+  "kind": "grasp",
+  "thr": 30,
+  "G": {
+   "base_tilt": 5.1,
+   "joint_margin": 0.0,
+   "safe_cm": 10,
+   "fail_dirs_10cm": [],
+   "yaw20_ok": null,
+   "verdict": "宽裕(±10cm)"
+  },
+  "H": {
+   "base_tilt": 2.3,
+   "joint_margin": 1.4,
+   "safe_cm": 10,
+   "fail_dirs_10cm": [],
+   "yaw20_ok": null,
+   "verdict": "宽裕(±10cm)"
+  }
+ },
+ {
+  "demo": "D1",
+  "arm": "right",
+  "pose": "取物区远端中线 (0.48, 0)",
+  "kind": "grasp",
+  "thr": 30,
+  "G": {
+   "base_tilt": 14.3,
+   "joint_margin": 0.0,
+   "safe_cm": 5,
+   "fail_dirs_10cm": [],
+   "yaw20_ok": null,
+   "verdict": "够用(±5cm)"
+  },
+  "H": {
+   "base_tilt": 13.4,
+   "joint_margin": 13.2,
+   "safe_cm": 5,
+   "fail_dirs_10cm": [
+    "前移"
+   ],
+   "yaw20_ok": null,
+   "verdict": "够用(±5cm)"
+  }
+ },
+ {
+  "demo": "D2",
+  "arm": "left",
+  "pose": "侧抓罐身 (0.45, 0.12)",
+  "kind": "upright",
+  "thr": 90,
+  "G": {
+   "base_tilt": 20.4,
+   "joint_margin": 0.0,
+   "safe_cm": 5,
+   "fail_dirs_10cm": [
+    "后移"
+   ],
+   "yaw20_ok": null,
+   "verdict": "够用(±5cm)"
+  },
+  "H": {
+   "base_tilt": 13.5,
+   "joint_margin": 0.0,
+   "safe_cm": 5,
+   "fail_dirs_10cm": [],
+   "yaw20_ok": null,
+   "verdict": "够用(±5cm)"
+  }
+ },
+ {
+  "demo": "D2",
+  "arm": "left",
+  "pose": "持罐倾斜 35° @x0.37",
+  "kind": "upright",
+  "thr": 90,
+  "G": {
+   "base_tilt": 5.2,
+   "joint_margin": 0.0,
+   "safe_cm": 10,
+   "fail_dirs_10cm": [],
+   "yaw20_ok": null,
+   "verdict": "宽裕(±10cm)"
+  },
+  "H": {
+   "base_tilt": 6.5,
+   "joint_margin": 0.0,
+   "safe_cm": 10,
+   "fail_dirs_10cm": [],
+   "yaw20_ok": null,
+   "verdict": "宽裕(±10cm)"
+  }
+ },
+ {
+  "demo": "D2",
+  "arm": "right",
+  "pose": "沿罐轴拧盖 @x0.37",
+  "kind": "screw",
+  "thr": 10,
+  "G": {
+   "base_tilt": 0.0,
+   "joint_margin": 8.0,
+   "safe_cm": 5,
+   "fail_dirs_10cm": [
+    "前移"
+   ],
+   "yaw20_ok": null,
+   "verdict": "够用(±5cm)"
+  },
+  "H": {
+   "base_tilt": 0.0,
+   "joint_margin": 21.9,
+   "safe_cm": 5,
+   "fail_dirs_10cm": [],
+   "yaw20_ok": null,
+   "verdict": "够用(±5cm)"
+  }
+ },
+ {
+  "demo": "D3",
+  "arm": "left",
+  "pose": "对折落点 (0.57, 0.17)",
+  "kind": "cloth",
+  "thr": 35,
+  "G": {
+   "base_tilt": 18.4,
+   "joint_margin": 0.0,
+   "safe_cm": 5,
+   "fail_dirs_10cm": [],
+   "yaw20_ok": null,
+   "verdict": "够用(±5cm)"
+  },
+  "H": {
+   "base_tilt": 18.1,
+   "joint_margin": 17.5,
+   "safe_cm": 5,
+   "fail_dirs_10cm": [
+    "前移"
+   ],
+   "yaw20_ok": null,
+   "verdict": "够用(±5cm)"
+  }
+ },
+ {
+  "demo": "D3",
+  "arm": "left",
+  "pose": "二次对折抓前边 (0.57, 0.10)",
+  "kind": "cloth",
+  "thr": 35,
+  "G": {
+   "base_tilt": 20.5,
+   "joint_margin": 0.0,
+   "safe_cm": 5,
+   "fail_dirs_10cm": [
+    "前移"
+   ],
+   "yaw20_ok": null,
+   "verdict": "够用(±5cm)"
+  },
+  "H": {
+   "base_tilt": 21.0,
+   "joint_margin": 17.9,
+   "safe_cm": 5,
+   "fail_dirs_10cm": [
+    "前移"
+   ],
+   "yaw20_ok": null,
+   "verdict": "够用(±5cm)"
+  }
+ },
+ {
+  "demo": "D3",
+  "arm": "left",
+  "pose": "抓近侧左角 (0.23, 0.17)",
+  "kind": "cloth",
+  "thr": 35,
+  "G": {
+   "base_tilt": 0.0,
+   "joint_margin": 12.3,
+   "safe_cm": 10,
+   "fail_dirs_10cm": [],
+   "yaw20_ok": null,
+   "verdict": "宽裕(±10cm)"
+  },
+  "H": {
+   "base_tilt": 0.0,
+   "joint_margin": 25.3,
+   "safe_cm": 10,
+   "fail_dirs_10cm": [],
+   "yaw20_ok": null,
+   "verdict": "宽裕(±10cm)"
+  }
+ },
+ {
+  "demo": "D4",
+  "arm": "right",
+  "pose": "侧面 USB 水平插入 (0.325,-0.05)",
+  "kind": "insert",
+  "thr": 3,
+  "G": {
+   "base_tilt": 0.0,
+   "joint_margin": 15.9,
+   "safe_cm": 0,
+   "fail_dirs_10cm": [
+    "前移"
+   ],
+   "yaw20_ok": true,
+   "verdict": "临界"
+  },
+  "H": {
+   "base_tilt": 0.0,
+   "joint_margin": 28.8,
+   "safe_cm": 5,
+   "fail_dirs_10cm": [],
+   "yaw20_ok": true,
+   "verdict": "够用(±5cm)"
+  }
+ }
+]
