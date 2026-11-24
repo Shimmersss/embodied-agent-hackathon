@@ -167,7 +167,8 @@ for c in ("plate_pink", "plate_blue", "plate_red", "plate_yellow"):
 # ---------------------------------------------------------------- colour-order cards (kinematic, origin at centre)
 BAR = {"R": (1, 0, 0), "K": (0, 0, 0), "E": (0.839, 0.627, 0.114), "P": (0.439, 0.188, 0.627),   # E = earth yellow
        "Y": (1, 1, 0), "G": (0, 0.69, 0.314), "B": (0, 0.69, 0.941), "W": (1, 1, 1), "N": (1, 0.6, 0.6)}
-CARD_ORDERS = ["RKEP", "PREK", "KPRE", "RYGB", "BGYR", "YRBG"]     # A-board cards (top to bottom)
+CARD_ORDERS = ["RKEP", "PREK", "KPRE", "RYGB", "BGYR", "YRBG",     # A-board cards (top to bottom)
+               "EPRK", "PEK", "PRE", "RKE", "GBRY", "YBG", "BRGY", "RGB"]   # B-board-like variants (shida_cases)
 for order in CARD_ORDERS:
     CARD["o" + order] = [BAR[c] for c in order]
 for kind, cols in CARD.items():

@@ -53,7 +53,8 @@ _PROPS = {
     "shida_table": ["furniture", "table"], "shida_table_dark": ["furniture", "table"],
     "cube_orange": ["block", "graspable"], "tape_orange": ["tape", "graspable"],
     "marker": ["graspable"], "hand_towel": ["graspable"],
-    **{f"card_o{o}": ["card"] for o in ("RKEP", "PREK", "KPRE", "RYGB", "BGYR", "YRBG")},
+    **{f"card_o{o}": ["card"] for o in ("RKEP", "PREK", "KPRE", "RYGB", "BGYR", "YRBG",
+                                        "EPRK", "PEK", "PRE", "RKE", "GBRY", "YBG", "BRGY", "RGB")},   # + B-like variants
     "cube_red": ["block", "graspable"], "cube_yellow": ["block", "graspable"],
     "cube_green": ["block", "graspable"], "cube_blue": ["block", "graspable"],
     "plate_pink": ["plate", "container"], "plate_blue": ["plate", "container"],

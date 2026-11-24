@@ -281,6 +281,89 @@ CASES["d4c6"] = {
     "rubric": [(3.5, "towel_clear_side", D4_ITEMS), (5, "in_box_each", D4_ITEMS), (1.5, "unmoved", ["hand_towel"])],
 }
 
+# ------------------------------------------------------------------------------------------------ B-board-like variants
+# Held-out test cases for D1 / D3 (2026-11-24). The B board tests the same thing per case number as the A board, but
+# "positions, colours, counts and point splits differ" (rules). So each variant keeps its case type (3 order by card,
+# 4 harder layout, 5 referee disturbance, 6 look-alike + dark mat) and changes the layout side, card order, number of
+# objects and rubric weights. Not used to tune the agent: A-board cases are the development set.
+D1_INSTR_ORDER_ANY = "Put all the tape rolls into the brown box in the colour order shown on the card, from top to bottom."
+D1_BOX_RIGHT = obj("shida_storage_box", 0.45, -0.18, math.pi / 2, name="box")
+T = {"R": "tape_red", "K": "tape_black", "E": "tape_dirty_yellow", "P": "tape_purple", "O": "tape_orange"}
+C3 = {"R": "cube_red", "Y": "cube_yellow", "G": "cube_green", "B": "cube_blue", "O": "cube_orange"}
+
+
+def _tapes(order):
+    return [T[c] for c in order]
+
+
+def _layers(order, pts):
+    seq = [C3[c] for c in order]
+    return [(p, "stack_layer", c, k) + ((seq[k - 1],) if k else ()) for k, (c, p) in enumerate(zip(seq, pts))]
+
+
+CASES["d1b3"] = {      # c3 type, mirrored: box on the right, rolls on the left, new card order
+    "instr": D1_INSTR_ORDER,
+    "objects": d1_scene(card="EPRK", box=D1_BOX_RIGHT,
+                        tapes={"tape_red": (0.47, 0.12), "tape_black": (0.37, 0.22), "tape_dirty_yellow": (0.49, 0.24),
+                               "tape_purple": (0.36, 0.10)}),
+    "card_pos": (0.62, -0.03),
+    "rubric": [(7, "in_box_each", _tapes("EPRK")), (3, "order_into_box", _tapes("EPRK"))],
+}
+CASES["d1b4"] = {      # c4 type with three rolls: purple stacked on black, box moved and turned the other way
+    "instr": D1_INSTR_ORDER_ANY,
+    "objects": d1_scene(card="PEK", box=obj("shida_storage_box", 0.47, 0.20, math.pi / 2 - math.radians(15), name="box"),
+                        tapes={"tape_black": (0.36, -0.12), "tape_dirty_yellow": (0.45, -0.22)},
+                        extra={"tape_purple": obj("shida_tape_purple", 0.36, -0.12, z=TZ + 0.021 + 0.013)}),
+    "rubric": [(1.5, "unstacked", ["tape_purple"]), (6, "in_box_each", _tapes("PEK")), (2.5, "order_into_box", _tapes("PEK"))],
+}
+CASES["d1b5"] = {      # c5 type with three rolls: the referee swaps the last two after the first one is boxed
+    "instr": D1_INSTR_ORDER_ANY,
+    "objects": d1_scene(card="PRE", tapes={"tape_red": (0.40, -0.12), "tape_purple": (0.47, -0.20),
+                                           "tape_dirty_yellow": (0.37, -0.25)}),
+    "disturb": {"kind": "swap_remaining", "items": _tapes("PRE"), "after_in_box": 1},
+    "rubric": [(3, "in_box_each", _tapes("P")), (1.5, "lifted_after_disturb", "tape_red"), (4, "in_box_each", _tapes("RE")),
+               (1.5, "order_into_box", _tapes("PRE"))],
+}
+CASES["d1b6"] = {      # c6 type: purple AND orange are not on the card; orange lies next to red; dark mat
+    "instr": "Put the tape rolls into the brown box in the colour order shown on the card, from top to bottom. "
+             "Do not put in any roll whose colour is not on the card.",
+    "objects": d1_scene(card="RKE", tapes={"tape_red": (0.36, -0.10), "tape_black": (0.47, -0.21),
+                                           "tape_dirty_yellow": (0.36, -0.22), "tape_purple": (0.55, -0.15)},
+                        extra={"tape_orange": obj("shida_tape_orange", 0.47, -0.09, name="tape_orange")}),
+    "dark": True,
+    "rubric": [(6, "in_box_each", _tapes("RKE")), (1, "order_into_box", _tapes("RKE")),
+               (1.5, "not_in_box", "tape_orange"), (1.5, "not_in_box", "tape_purple")],
+}
+CASES["d3b3"] = {      # c3 type, mirrored: plate left of centre, cubes on the left, card on the right
+    "instr": D3_INSTR,
+    "objects": d3_scene({"cube_red": (0.36, 0.15, 0.4), "cube_yellow": (0.46, 0.17, -0.3), "cube_green": (0.38, 0.25, 0.2),
+                         "cube_blue": (0.50, 0.27, 0.7)}, plate=(0.42, 0.04), card="GBRY"),
+    "card_pos": (0.60, -0.20),
+    "rubric": _layers("GBRY", (2, 2.5, 2.5, 2)) + [(1, "stack_order", [C3[c] for c in "GBRY"])],
+}
+CASES["d3b4"] = {      # c4 type with three cubes touching each other, plate shifted right and back
+    "instr": D3_INSTR,
+    "objects": d3_scene({"cube_yellow": (0.35, 0.14, 0.0), "cube_blue": (0.35, 0.1656, 0.0), "cube_green": (0.3756, 0.14, 0.0)},
+                        plate=(0.45, -0.08), card="YBG"),
+    "rubric": _layers("YBG", (3, 3.5, 3.5)),
+}
+CASES["d3b5"] = {      # c5 type: the referee takes the top cube off after TWO layers (A board: three)
+    "instr": D3_INSTR,
+    "objects": d3_scene({"cube_blue": (0.36, -0.15, 0.4), "cube_red": (0.46, -0.17, -0.3), "cube_green": (0.38, -0.25, 0.2),
+                         "cube_yellow": (0.50, -0.27, 0.7)}, card="BRGY"),
+    "disturb": {"kind": "unstack_top", "order": [C3[c] for c in "BRGY"], "after_layers": 2},
+    "rubric": [(3.5, "layers_before_disturb", 2)] + _layers("BRGY", (0, 2.5, 2, 1.5))[1:] +
+              [(0.5, "stack_order", [C3[c] for c in "BRGY"])],
+}
+CASES["d3b6"] = {      # c6 type: card has three colours; yellow and orange are both off the card; dark mat
+    "instr": D3_INSTR + " Do not use any cube whose colour is not on the card.",
+    "objects": d3_scene(dict(CUBES_RIGHT, cube_orange=(0.44, -0.25, 0.5)), card="RGB"),
+    "dark": True,
+    "rubric": _layers("RGB", (2, 2.5, 2.5)) + [(1.5, "not_on_plate", "cube_orange", "plate_pink"),
+                                               (1.5, "not_on_plate", "cube_yellow", "plate_pink")],
+}
+VARIANT_CARDS = ["EPRK", "PEK", "PRE", "RKE", "GBRY", "YBG", "BRGY", "RGB"]
+
 for _k, _c in CASES.items():
     _c["demo"] = _k[:2]
     _c.setdefault("dark", False)

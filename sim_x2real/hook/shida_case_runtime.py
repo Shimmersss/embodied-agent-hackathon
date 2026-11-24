@@ -116,13 +116,13 @@ def _referee(env, F):
             for n, pos, q in moves:
                 _teleport(env, n, pos, q)
             return {"kind": kind, "moved": [m[0] for m in moves]}
-    elif kind == "unstack_top":                  # D3-5: after three layers, the referee puts the top cube back on the table
-        seq = dis["order"]
-        if all(shida_score.layer_ok(fr, c, k, seq[k - 1] if k else None) for k, c in enumerate(seq[:3])) \
-                and _tips_far(fr, [fr["objs"][seq[2]]], 0.10):
-            init = F[shida_score.SETTLE]["objs"][seq[2]]
-            _teleport(env, seq[2], init[:3], init[3:])
-            return {"kind": kind, "cube": seq[2]}
+    elif kind == "unstack_top":                  # D3-5: after n layers (A board: 3), the referee puts the top cube back on the table
+        seq, n = dis["order"], dis.get("after_layers", 3)
+        if all(shida_score.layer_ok(fr, c, k, seq[k - 1] if k else None) for k, c in enumerate(seq[:n])) \
+                and _tips_far(fr, [fr["objs"][seq[n - 1]]], 0.10):
+            init = F[shida_score.SETTLE]["objs"][seq[n - 1]]
+            _teleport(env, seq[n - 1], init[:3], init[3:])
+            return {"kind": kind, "cube": seq[n - 1]}
     elif kind == "recover_towel":                # D4-5: after the towel is off and the grippers left, cover half the items again
         items = [n for n in CASE["objects"] if n not in ("box", "towel", "card", "hand_towel")]
         nodes = np.asarray(fr["towel"] or [], dtype=float).reshape(-1, 3)
