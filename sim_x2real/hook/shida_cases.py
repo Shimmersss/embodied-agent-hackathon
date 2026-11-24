@@ -314,6 +314,7 @@ CASES["d1b4"] = {      # c4 type with three rolls: purple stacked on black, box 
     "objects": d1_scene(card="PEK", box=obj("shida_storage_box", 0.47, 0.20, math.pi / 2 - math.radians(15), name="box"),
                         tapes={"tape_black": (0.36, -0.12), "tape_dirty_yellow": (0.45, -0.22)},
                         extra={"tape_purple": obj("shida_tape_purple", 0.36, -0.12, z=TZ + 0.021 + 0.013)}),
+    "card_pos": (0.65, -0.02),          # the turned box's axis-aligned bounds reach x 0.589 (layout solver uses AABBs)
     "rubric": [(1.5, "unstacked", ["tape_purple"]), (6, "in_box_each", _tapes("PEK")), (2.5, "order_into_box", _tapes("PEK"))],
 }
 CASES["d1b5"] = {      # c5 type with three rolls: the referee swaps the last two after the first one is boxed
