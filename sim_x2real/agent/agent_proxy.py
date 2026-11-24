@@ -34,7 +34,7 @@ STATE_DIR = os.environ.get("AGENT_DIR", "/home/chase/LZX/shida/state/agent")
 VERIFY_EVERY = int(os.environ.get("AGENT_VERIFY_EVERY", "6"))     # chunks (1 chunk = 32 steps = 1.07 s sim)
 STEP_BUDGET = int(os.environ.get("AGENT_STEP_BUDGET", "40"))      # chunks before a step counts as stuck
 MIN_CHUNKS = int(os.environ.get("AGENT_MIN_CHUNKS", "2"))         # never judge a step before this many chunks
-MAX_RECOVERIES = int(os.environ.get("AGENT_MAX_RECOVERIES", "8"))
+MAX_RECOVERIES = int(os.environ.get("AGENT_MAX_RECOVERIES", "1000"))   # never give up while time is left (round 6: super quit a d1c5 run at 377/450 requests; on site the harness would close the session)
 WARMUP_CHUNKS = int(os.environ.get("AGENT_WARMUP_CHUNKS", "3"))  # chunks before the first look
 HOME_BASE_H = float(os.environ.get("AGENT_HOME_BASE_H", "0.164"))  # gripper base height above the table at the start
                                                                    # pose (m); sim Quanta X1 at lift 0.379, re-measure on site
