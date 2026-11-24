@@ -558,6 +558,9 @@ def make_agent():
     if VARIANT == "super":
         from agent_super import SuperAgent
         return SuperAgent()
+    if VARIANT == "struct":
+        from agent_struct import StructAgent
+        return StructAgent()
     if VARIANT == "direct":
         return DirectAgent()
     return Agent()

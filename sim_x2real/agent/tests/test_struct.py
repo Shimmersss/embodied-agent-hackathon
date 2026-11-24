@@ -1,0 +1,161 @@
+"""Offline checks of the struct agent (fake LLM and card reader, no sim).
+
+Run: AGENT_SRC=<sim_x2real/agent> python test_struct.py      (default AGENT_SRC = the 4090 path)
+"""
+import importlib
+import os
+import sys
+import tempfile
+
+import numpy as np
+
+sys.path.insert(0, os.environ.get("AGENT_SRC", "/home/chase/LZX/shida/agent"))
+D1 = "Put the tape rolls into the brown box in the colour order shown on the card, from top to bottom. Do not put in any roll whose colour is not on the card."
+D3 = "Stack the cubes on the pink plate in the colour order shown on the card: the top bar of the card is the bottom of the tower."
+
+
+class FakeLLM:
+    calls, seconds = 0, 0.0
+
+    def __init__(self, parse, answer):
+        self.parse_out, self.answer = parse, answer      # answer(question_ids, n) -> answers dict (+ on_top)
+        self.n = 0
+        self.systems = []
+
+    def ask_json(self, system, content, **kw):
+        self.calls += 1
+        text = content[0]["text"] if isinstance(content, list) else str(content)
+        if "into a checklist" in system:
+            self.systems.append("parse")
+            return self.parse_out
+        if "yes / no questions" in system:
+            self.systems.append("check")
+            ids = [ln.split(":")[0].strip("- ").strip() for ln in text.splitlines() if ln.startswith("- ")]
+            self.n += 1
+            a = self.answer(ids, self.n)
+            return {"answers": {k: v for k, v in a.items() if k != "on_top"}, "on_top": a.get("on_top", {}), "seen": "fake"}
+        self.systems.append("other:" + system[:30])
+        return {"steps": [{"instruction": "x", "done_when": "y"}], "complete": True, "status": "progressing"}
+
+
+def state():
+    z = np.r_[np.zeros(6), 0.0]
+    return {"follow1_pos": z, "follow2_pos": z}
+
+
+def load(parse, answer, card_bars):
+    os.environ.update(AGENT_VARIANT="struct", AGENT_DIR=tempfile.mkdtemp(), AGENT_WARMUP_CHUNKS="1", AGENT_DONE_FILE="",
+                      AGENT_VERIFY_EVERY="2", AGENT_MIN_CHUNKS="1", AGENT_NO_HOME="1", AGENT_CALM="1",
+                      AGENT_ITEM_PATIENCE="12")
+    import agent_proxy
+    importlib.reload(agent_proxy)
+    import agent_super
+    importlib.reload(agent_super)
+    import agent_struct
+    importlib.reload(agent_struct)
+    agent_proxy.Agent._save = lambda self, views, tag: None
+    agent_struct.read_card = lambda llm, img, path=None: {"found": bool(card_bars), "bars": card_bars}
+    fake = FakeLLM(parse, answer)
+    agent_proxy.DeepSeek = lambda *a, **k: fake
+    return agent_proxy, agent_proxy.make_agent(), fake
+
+
+def drive(a, task, n):
+    sent = []
+    for _ in range(n):
+        inst = a.instruction_for({"instruction": task, "views": {"camera_front": "x"}, "state": state()}, False)
+        if not sent or sent[-1] != inst:
+            sent.append(inst)
+    return sent
+
+
+# 1. D1: the card decides the order (LLM item list is overruled), a look-alike seen on the table is excluded,
+#    every roll needs two "yes" in a row, then the final check needs two clean looks -> done
+done_after = {}
+
+
+def ans1(ids, n):
+    out = {}
+    for k in ids:
+        if k == "cur":
+            out[k] = n % 3 != 1            # yes, yes after a no -> each roll takes ~3 checks
+        elif k.startswith("keep"):
+            out[k] = True
+        elif k == "free":
+            out[k] = True
+        else:
+            out[k] = False
+    return out
+
+
+ap, a, fake = load({"items": ["black", "red"], "exclude": [], "present": ["red", "black", "ochre", "purple", "orange"]},
+                   ans1, ["vivid red", "deep black", "earth yellow / ochre", "lavender purple"])
+sent = drive(a, D1, 80)
+print("1 D1:", sent)
+assert [x["c"] for x in a.items] == ["red", "black", "yellow", "purple"] and a.exclude == ["orange"]
+assert sent[:4] == ["put the red tape roll into the brown box", "put the black tape roll into the brown box",
+                    "put the yellow tape roll into the brown box", "put the purple tape roll into the brown box"], sent
+assert a.done and sent[-1] == "Return both arms to the home position."
+
+# 2. D3: referee takes the top cube off after three layers -> green (layer 3) reopened, tower resumes from green
+state2 = {"layers": 0, "disturbed": False}
+
+
+def ans2(ids, n):
+    out = {}
+    for k in ids:
+        if k == "cur":
+            out[k] = True
+        elif k.startswith("keep"):
+            i = int(k[4:])
+            out[k] = not (state2["disturbed"] and i == 2 and n < 30)
+        else:
+            out[k] = k == "free"
+    if sum(1 for k in ids if k.startswith("keep")) == 3 and not state2["disturbed"]:
+        state2["disturbed"] = True
+    return out
+
+
+ap, a, fake = load({"items": ["red", "yellow", "green", "blue"], "exclude": [], "present": ["red", "yellow", "green", "blue"]},
+                   ans2, ["red", "bright yellow", "green", "blue"])
+sent = drive(a, D3, 60)
+print("2 D3:", sent)
+assert sent[0] == "put the red cube onto the pink plate" and "stack the yellow cube on top of the red cube" in sent
+i_green = [i for i, s in enumerate(sent) if s == "stack the green cube on top of the yellow cube"]
+assert len(i_green) == 2, "green must be sent again after the referee took it off"
+
+# 3. a look-alike in the gripper twice -> corrective command, then back to the current roll when it is clear
+state3 = {"n": 0}
+
+
+def ans3(ids, n):
+    held = 3 <= n <= 6
+    return {k: (held if k == "held_orange" else (k == "free")) for k in ids}
+
+
+ap, a, fake = load({"items": ["red"], "exclude": ["orange"], "present": ["red", "orange"]}, ans3, ["red"])
+sent = drive(a, "Put the tape rolls into the brown box in the colour order shown on the card.", 30)
+print("3 look-alike:", sent)
+assert "put the orange tape roll back on the table" in sent
+assert sent[2] == "put the red tape roll into the brown box"   # resumes the current roll
+
+# 4. a covered roll: after the patience, clear what lies on it, then go back to it
+def ans4(ids, n):
+    out = {k: False for k in ids}
+    out["free"] = n > 12
+    out["on_top"] = {"purple": "red"}
+    return out
+
+
+ap, a, fake = load({"items": ["purple", "red"], "exclude": [], "present": ["purple", "red"]}, ans4, ["purple", "red"])
+sent = drive(a, D1, 40)
+print("4 covered:", sent)
+assert "take the red tape roll off the purple tape roll and put it on the table" in sent
+assert sent[-1].startswith("put the purple tape roll") or sent[-1].startswith("pick up the purple")
+
+# 5. not D1 / D3 -> the super agent (its own prompts), no struct parse
+ap, a, fake = load({}, lambda ids, n: {}, [])
+sent = drive(a, "Lift the towel off and leave it on one side of the table.", 6)
+print("5 fallback:", fake.systems[:3])
+assert "parse" not in fake.systems and a.demo is None
+print("STRUCT OK")
