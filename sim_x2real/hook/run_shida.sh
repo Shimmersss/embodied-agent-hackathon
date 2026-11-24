@@ -12,5 +12,10 @@ if [ -n "$WALLX_EXEC" ] && [ "$WALLX_EXEC" != 32 ]; then   # execute only the fi
   sed "s#shida/policy_wallx_quanta${SUITE_SFX}.yaml#shida/policy_wallx_quanta${SUITE_SFX}_x$WALLX_EXEC.yaml#" $D/$SUITE > $D/shida_${DEMO}${SUITE_SFX}_x${WALLX_EXEC}_suite.yaml
   SUITE=shida_${DEMO}${SUITE_SFX}_x${WALLX_EXEC}_suite.yaml
 fi
+if [ "${SHIDA_VIDEO:-0}" != 1 ]; then   # no episode video by default: 180 MB per 8-min run filled the shared disk (2026-11-25)
+  D=manaenv/defination
+  sed "s/record_video: true/record_video: false/" $D/$SUITE > $D/${SUITE%.yaml}_novid.yaml
+  SUITE=${SUITE%.yaml}_novid.yaml
+fi
 .venv/manaenv/bin/python manaenv/scripts/main.py --config manaenv/defination/$SUITE --env-name shida_quanta_${DEMO}_env --seed 42 --enable_cameras "$@"
 echo "RUN_EXIT=$?"

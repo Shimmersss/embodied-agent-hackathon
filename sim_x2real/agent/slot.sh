@@ -19,5 +19,6 @@ run_one_case() {
   SUITE_SFX=$SFX timeout ${CASE_TIMEOUT:-3600} shida/hook/run_shida.sh $c > $D/sim.log 2>&1
   cp shida/state/mock_log$SFX.jsonl $D/mock_log.jsonl 2>/dev/null
   cp logs/agent$SFX.log $D/agent_stdout.log 2>/dev/null
-  cp outputs/shida_$c$SFX/*/videos/combined/episode_*.mp4 $D/episode.mp4 2>/dev/null
+  mv outputs/shida_$c$SFX/*/videos/combined/episode_*.mp4 $D/episode.mp4 2>/dev/null   # only with SHIDA_VIDEO=1
+  rm -rf outputs/shida_$c$SFX                                                          # raw sim output: not kept
 }
