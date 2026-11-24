@@ -623,7 +623,7 @@ def handler(ws):
     with connect(BACKEND, max_size=None, compression=None, open_timeout=30) as be:
         hello = be.recv()
         ws.send(hello)
-        last_idle, idle_run = False, 0
+        last_idle, idle_run, n_req = False, 0, 0
         for raw in ws:
             req = msgpack.unpackb(raw, object_hook=msgpack_numpy.decode)
             if (req.get("instruction") or "") == "conformance check":
@@ -645,6 +645,9 @@ def handler(ws):
             last_idle = idle_run >= IDLE_CHUNKS
             getattr(agent, "agent", agent).idle_run = idle_run
             ws.send(out)
+            n_req += 1
+            if isinstance(agent, Background) and n_req % 50 == 0:   # the sim drops the socket at the end: log as we go
+                log(event="background_done", requests=n_req, requests_while_thinking=agent.total_skipped)
         if isinstance(agent, Background):
             log(event="background_done", requests_while_thinking=agent.total_skipped)
 
