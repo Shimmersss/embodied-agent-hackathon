@@ -95,6 +95,7 @@ For a Place, require that the object rests at the target and the gripper has ope
 For the towel, require that no item is covered any more and the towel lies on the table away from the items.
 Also report if something that was already done has been undone (e.g. a cube removed from a stack, the towel put back,
 objects swapped or moved): then answer "failed" with that reason so the plan can be repaired.
+A false "done" ends the task early and loses everything, a missed "done" only costs a few seconds: say done only when you are sure. The head camera looks down at an angle, so an object just behind or beside another can look stacked or "on" it: count X as on / stacked on Y only if X clearly rests on top (check the wrist views too); side by side, touching, or on the rim is not done.
 Reply with JSON only: {{"status": "done|in_progress|failed", "seen": "<what you see, one sentence>", "reason": "<why, one sentence>"}}"""
 
 

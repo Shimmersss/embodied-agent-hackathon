@@ -76,6 +76,16 @@ EMPTY_CHUNKS = int(os.environ.get("AGENT_EMPTY_CHUNKS", "2"))    # ... for this 
 # WALLX re-grasps by itself after a miss; on "put" commands a quick verdict can cut that short (round 2, D2c1)
 PUT_SENSOR = os.environ.get("AGENT_PUT_SENSOR", "1") != "0"
 HOME_TOL = 0.02                            # m: arms count as home when every offset from the reset pose is below this
+# Round 5 (2026-11-24): evaluate the agent the way it runs on site, and interrupt WALLX less.
+# BACKGROUND: the agent (DeepSeek) thinks in a worker thread while the robot keeps executing the current instruction
+#   (the on-site harness never stops the robot for DeepSeek; before this the sim robot stood still while it thought).
+# CALM: act on a bad verdict only after CONFIRM in a row; a whole-task command gets PATIENCE chunks before it counts
+#   as stuck (WALLX retracting between two grasp attempts looked like "stuck" / "failed" to a single check).
+BACKGROUND = os.environ.get("AGENT_BACKGROUND", "1") != "0"
+FAST_WAIT = float(os.environ.get("AGENT_FAST_WAIT", "0.3"))       # s to wait for the agent before relaying
+CALM = os.environ.get("AGENT_CALM", "1") != "0"
+CONFIRM = int(os.environ.get("AGENT_CONFIRM", "2")) if CALM else 1
+PATIENCE = int(os.environ.get("AGENT_PATIENCE", "120"))           # chunks for a whole-task command (~2 min of robot time)
 
 
 def with_home(steps: list) -> list:
@@ -147,7 +157,13 @@ class Agent:
         self.history: list[dict] = []
         self.reissued: dict[str, int] = {}
         self.n_req = 0
+        self.bad_run = 0             # consecutive bad verdicts (CALM)
+        self.done_run = 0            # consecutive "done" verdicts (CALM: a step is done after CONFIRM in a row)
         self.t0 = time.time()
+
+    def budget(self) -> int:
+        """Chunks a step may run before it counts as stuck: whole-task commands get more time when CALM."""
+        return PATIENCE if CALM and self.steps and self.steps[self.i].get("code") == "-" else STEP_BUDGET
 
     # ------------------------------------------------------------------ LLM roles
     def _views(self, views: dict, which: tuple[str, ...]) -> list:
@@ -453,7 +469,8 @@ class Agent:
                     return HOME
             elif r and self._fail(views, r):
                 return HOME
-        due = self.chunks > MIN_CHUNKS and (last_idle or self.since_check >= VERIFY_EVERY or self.chunks >= STEP_BUDGET)
+        budget = self.budget()
+        due = self.chunks > MIN_CHUNKS and (last_idle or self.since_check >= VERIFY_EVERY or self.chunks >= budget)
         if due and LOCAL and self.steps[self.i]["instruction"] == HOME:
             due = self.chunks >= STEP_BUDGET // 4      # home is judged from the arm sensors, not by DeepSeek
         if due:
@@ -462,14 +479,21 @@ class Agent:
             status = v["status"]
             if status == "in_progress" and last_idle:
                 self.idle_checks += 1
-            if status == "done":
+            self.bad_run = self.bad_run + 1 if status == "failed" else 0
+            self.done_run = self.done_run + 1 if status == "done" else 0
+            if status == "done" and self.done_run < CONFIRM and self.steps[self.i]["instruction"] != HOME:
+                log(event="done_unconfirmed", step=self.i, run=self.done_run)       # look again before moving on
+                self.since_check = max(0, VERIFY_EVERY - 3)
+            elif status == "done":
+                self.done_run = 0
                 self.history.append({"step": self.steps[self.i]["instruction"], "result": "done"})
                 self.i += 1
-                self.attempt, self.chunks, self.idle_checks = 0, 0, 0
+                self.attempt, self.chunks, self.idle_checks, self.bad_run = 0, 0, 0, 0
                 if self.i >= len(self.steps) and self._finish(views):
                     return HOME
-            elif status == "failed" or self.chunks >= STEP_BUDGET or self.idle_checks >= 2:
-                reason = v.get("reason") or ("step budget exceeded" if self.chunks >= STEP_BUDGET else "arms idle, step not achieved")
+            elif self.bad_run >= CONFIRM or self.chunks >= budget or self.idle_checks >= 2:
+                self.bad_run = 0
+                reason = v.get("reason") or ("step budget exceeded" if self.chunks >= budget else "arms idle, step not achieved")
                 if self._fail(views, reason):
                     return HOME
         instr = self.steps[self.i]["instruction"]
@@ -539,10 +563,63 @@ def make_agent():
     return Agent()
 
 
+class Background:
+    """Runs agent.instruction_for in a worker thread, as the on-site harness does (onsite/onsite_harness.py): while
+    DeepSeek thinks, requests keep going to WALLX with the current instruction instead of the robot standing still.
+    Non-LLM decisions return within FAST_WAIT, so they apply to the same request. Chunks that ran while the agent was
+    busy are added to its counters (when its instruction did not change). The task text is sent until the agent has
+    an instruction; HOME is only forwarded once the agent is done (on site only WebUI may home the robot)."""
+
+    def __init__(self, agent, wait: float = FAST_WAIT):
+        import concurrent.futures as cf
+        self.cf = cf
+        self.agent, self.wait = agent, wait
+        self.pool = cf.ThreadPoolExecutor(max_workers=1)
+        self.future = None
+        self.current = None
+        self.skipped = 0
+        self.sent_before = None
+        self.total_skipped = 0
+
+    @property
+    def sent(self):
+        return self.current
+
+    def instruction_for(self, req: dict, last_idle: bool) -> str:
+        if self.current is None:
+            self.current = req.get("instruction") or HOME
+        if self.future is None:
+            self.sent_before = self.agent.sent
+            self.future = self.pool.submit(self.agent.instruction_for, dict(req), last_idle)  # copy: the handler rewrites req
+        else:
+            self.skipped += 1
+        try:
+            out = self.future.result(timeout=self.wait)
+        except self.cf.TimeoutError:
+            return self.current
+        except Exception as exc:              # LLM outage: keep the robot on the current instruction
+            self.future, self.skipped = None, 0
+            log(event="agent_error", error=repr(exc))
+            return self.current
+        self.future = None
+        if self.skipped:
+            self.total_skipped += self.skipped
+            if self.agent.sent == self.sent_before and hasattr(self.agent, "chunks"):
+                self.agent.chunks += self.skipped
+                self.agent.since_check += self.skipped
+            self.skipped = 0
+        if out and (out != HOME or getattr(self.agent, "done", False)):
+            self.current = out
+        return self.current
+
+
 def handler(ws):
     if PROGRAM:
         return program_handler(ws)
     agent = make_agent()
+    if BACKGROUND and VARIANT != "direct" and not ORACLE:
+        agent = Background(agent)
+        log(event="background", fast_wait=FAST_WAIT, calm=CALM, confirm=CONFIRM, patience=PATIENCE)
     with connect(BACKEND, max_size=None, compression=None, open_timeout=30) as be:
         hello = be.recv()
         ws.send(hello)
@@ -566,8 +643,10 @@ def handler(ws):
             # "idle" = commands unchanged for IDLE_CHUNKS chunks in a row (short dwells inside a motion don't count)
             idle_run = idle_run + 1 if idle(msgpack.unpackb(out, object_hook=msgpack_numpy.decode)) else 0
             last_idle = idle_run >= IDLE_CHUNKS
-            agent.idle_run = idle_run
+            getattr(agent, "agent", agent).idle_run = idle_run
             ws.send(out)
+        if isinstance(agent, Background):
+            log(event="background_done", requests_while_thinking=agent.total_skipped)
 
 
 if __name__ == "__main__":

@@ -1,12 +1,12 @@
-# sourced: # grab a free simulation slot (a or b) with flock; wait, polling both, while both are busy
+# sourced: # grab a free simulation slot (a, b, or c when SHIDA_SLOTS includes it) with flock; wait, polling both, while both are busy
 while true; do
-  for s in a b; do
+  for s in ${SHIDA_SLOTS:-a b}; do
     exec 9>/home/chase/LZX/shida/state/sim_$s.lock
     if flock -n 9; then export SLOT=$s; break 2; fi
   done
   sleep 20
 done
-if [ "$SLOT" = b ]; then export SFX=_b; else export SFX=; fi
+if [ "$SLOT" = b ]; then export SFX=_b; elif [ "$SLOT" = c ]; then export SFX=_c; else export SFX=; fi
 run_one_case() {
   local c=$1 D=$2
   export SHIDA_CASE=$c AGENT_DIR=$D AGENT_DONE_FILE=/home/chase/LZX/shida/state/agent_done$SFX

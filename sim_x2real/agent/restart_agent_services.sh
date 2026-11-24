@@ -1,10 +1,10 @@
 #!/bin/bash
-# Agent mode: gateway -> agent_proxy -> mock WALLX (atomic), on slot a (8001/8002/8003) or b (8011/8012/8013).
+# Agent mode: gateway -> agent_proxy -> mock WALLX (atomic), on slot a (8001/8002/8003), b (8011/8012/8013) or c (8021/8022/8023).
 # Env: SLOT (a|b), SHIDA_CASE, SHIDA_FAIL_RATE, SHIDA_FAIL_SEED, AGENT_HIDE_ORDER, AGENT_DIR, AGENT_DONE_FILE,
 #      AGENT_ORACLE / AGENT_PROGRAM (+ CAP_DIR).
 cd /home/chase/LZX
 SLOT=${SLOT:-a}
-if [ "$SLOT" = b ]; then P0=801; SFX=_b; else P0=800; SFX=; fi
+if [ "$SLOT" = b ]; then P0=801; SFX=_b; elif [ "$SLOT" = c ]; then P0=802; SFX=_c; else P0=800; SFX=; fi
 GW=${P0}1; AG=${P0}2; MK=${P0}3
 for f in logs/mock$SFX.pid logs/ps$SFX.pid logs/agent$SFX.pid; do [ -f $f ] && kill $(cat $f) 2>/dev/null; done
 sleep 2
@@ -15,7 +15,7 @@ rm -f $SHIDA_MOCK_LOG
 S=$((32 / ${WALLX_EXEC:-32}))
 export AGENT_VERIFY_EVERY=${AGENT_VERIFY_EVERY:-$((6*S))} AGENT_STEP_BUDGET=${AGENT_STEP_BUDGET:-$((40*S))} \
        AGENT_MIN_CHUNKS=${AGENT_MIN_CHUNKS:-$((2*S))} AGENT_WARMUP_CHUNKS=${AGENT_WARMUP_CHUNKS:-$((3*S))} \
-       AGENT_IDLE_CHUNKS=${AGENT_IDLE_CHUNKS:-$((11*S))}
+       AGENT_IDLE_CHUNKS=${AGENT_IDLE_CHUNKS:-$((11*S))} AGENT_PATIENCE=${AGENT_PATIENCE:-$((120*S))}
 rm -rf "${AGENT_DIR:-shida/state/agent$SFX}"; mkdir -p "${AGENT_DIR:-shida/state/agent$SFX}"
 if [ "${SHIDA_BACKEND:-mock}" = real ]; then      # real WALLX public API through the bridge
   WALLX_LOG=${AGENT_DIR:-/home/chase/LZX/shida/state/agent$SFX}/wallx_log.jsonl \

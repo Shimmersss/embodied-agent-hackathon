@@ -61,6 +61,7 @@ and the arm sensors. Classify the current state:
   knocked over, or WALLX is handling the wrong object (e.g. one that must stay untouched).
 - "disturbed": compared with the start image, a person changed the scene (objects moved, swapped, removed or put
   back) in a way that affects the task.
+A false "done" ends the task early and loses everything, a missed "done" only costs a few seconds: say done only when you are sure. The head camera looks down at an angle, so an object just behind or beside another can look stacked or "on" it: count X as on / stacked on Y only if X clearly rests on top (check the wrist views too); side by side, touching, or on the rim is not done.
 Reply JSON only: {"status": "done|progressing|stuck|failed|disturbed", "seen": "<one sentence>", "reason": "<one sentence>"}"""
 
 REPHRASE = f"""You help a robot agent whose command was not achieved by WALLX.
@@ -72,6 +73,7 @@ left / right / near / far / next to what), or, if the object was never grasped a
 Reply JSON only: {{"instruction": "...", "done_when": "...", "why": "<one sentence>"}}"""
 
 FINAL = """You check whether a robot finished its task. You see the head and wrist camera images now.
+A false "done" ends the task early and loses everything, a missed "done" only costs a few seconds: say done only when you are sure. The head camera looks down at an angle, so an object just behind or beside another can look stacked or "on" it: count X as on / stacked on Y only if X clearly rests on top (check the wrist views too); side by side, touching, or on the rim is not done.
 Reply JSON only: {"complete": true|false, "seen": "<one sentence>", "missing": "<what is still not done, or empty>"}"""
 
 
@@ -82,10 +84,20 @@ class SuperAgent(ap.Agent):
         self.goal_state = ""
         self.card = None
         self.replans = 0
+        self.done_run = 0
 
     # ---------------------------------------------------------------- LLM roles
     def understand(self, views: dict, remaining_for: str | None = None):
         task = ap.hide_order(self.task) if ap.HIDE_ORDER else self.task
+        if ap.CALM and not remaining_for and "card" not in task.lower():
+            # do no harm: start exactly like direct (the whole task text, which WALLX does best); split it into
+            # per-object commands only when a re-plan is needed. Tasks with a colour card still need reading.
+            self.steps = [{"instruction": task, "done_when": f"The whole task is done: {task}", "arm": "both", "code": "-"}]
+            self.goal_state = task
+            self.i, self.chunks, self.since_check, self.attempt = 0, 0, 0, 0
+            self._save(views, "plan")
+            ap.log(event="plan", variant="super", steps=[task], reason="whole task first (calm)")
+            return
         if self.card is None and "card" in task.lower() and views.get("camera_front"):
             try:
                 self.card = read_card(self.llm, views["camera_front"], os.path.join(ap.STATE_DIR, "frames", "card_crop.jpg"))
@@ -209,21 +221,31 @@ class SuperAgent(ap.Agent):
             return ap.HOME
         self.chunks += 1
         self.since_check += 1
+        budget = self.budget()
         due = self.chunks > ap.MIN_CHUNKS and (self.since_check >= ap.VERIFY_EVERY or
-                                               (last_idle and self.since_check >= 2) or self.chunks >= ap.STEP_BUDGET)
+                                               (last_idle and self.since_check >= 2) or self.chunks >= budget)
         if due:
             self.since_check = 0
             v = self.monitor(views, last_idle)
             s = v["status"]
-            if s == "done":
+            # CALM: one bad look is not enough (WALLX pulls back between grasp attempts); act on CONFIRM in a row
+            self.bad_run = self.bad_run + 1 if s in ("stuck", "failed", "disturbed") else 0
+            self.done_run = self.done_run + 1 if s == "done" else 0
+            if s == "done" and self.done_run < ap.CONFIRM:
+                ap.log(event="done_unconfirmed", step=self.i, run=self.done_run)   # look again before stopping
+                self.since_check = max(0, ap.VERIFY_EVERY - 3)
+            elif s == "done":
+                self.done_run = 0
                 self.history.append({"step": self.steps[self.i]["instruction"], "result": "done"})
                 self.i += 1
-                self.chunks, self.idle_checks = 0, 0
+                self.chunks, self.idle_checks, self.bad_run = 0, 0, 0
                 if self.i >= len(self.steps) and self._finish(views):
                     return ap.HOME
-            elif s in ("failed", "disturbed"):
+            elif s in ("failed", "disturbed") and self.bad_run >= ap.CONFIRM:
+                self.bad_run = 0
                 self._trouble(views, s, v.get("reason") or v.get("seen") or s)
-            elif s == "stuck" or self.chunks >= ap.STEP_BUDGET:
+            elif (s == "stuck" and self.bad_run >= ap.CONFIRM) or self.chunks >= budget:
+                self.bad_run = 0
                 self._trouble(views, "stuck", v.get("reason") or "no progress within the step budget")
             if self.recoveries > ap.MAX_RECOVERIES and not self.done:
                 ap.log(event="give_up", recoveries=self.recoveries)

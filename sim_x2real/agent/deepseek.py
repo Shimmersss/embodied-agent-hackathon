@@ -14,6 +14,14 @@ import urllib.request
 
 MIN_TOKENS = int(os.environ.get("DEEPSEEK_MIN_TOKENS", "3000"))
 API = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com") + "/chat/completions"
+# The same client drives any OpenAI-compatible model (e.g. GPT for the LLM comparison, 2026-11-24):
+#   DEEPSEEK_BASE_URL / DEEPSEEK_KEY_FILE / AGENT_MODEL pick the service, key and model;
+#   DEEPSEEK_TOKEN_PARAM=max_completion_tokens for newer OpenAI models; DEEPSEEK_TEMPERATURE=none omits temperature;
+#   DEEPSEEK_PROXY=http://host:port sends the HTTPS calls through a CONNECT proxy (relay_proxy.py).
+TOKEN_PARAM = os.environ.get("DEEPSEEK_TOKEN_PARAM", "max_tokens")
+TEMPERATURE = os.environ.get("DEEPSEEK_TEMPERATURE", "")
+PROXY = os.environ.get("DEEPSEEK_PROXY", "")
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({"https": PROXY} if PROXY else {}))
 
 
 def _key() -> str:
@@ -48,8 +56,10 @@ class DeepSeek:
 
     def chat(self, system: str, content, *, max_tokens: int = 1500, temperature: float = 0.0, retries: int = 4) -> str:
         max_tokens = max(max_tokens, MIN_TOKENS)      # reasoning comes out of the same budget
-        body = {"model": self.model, "temperature": temperature, "max_tokens": max_tokens,
+        body = {"model": self.model, TOKEN_PARAM: max_tokens,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}]}
+        if TEMPERATURE.lower() != "none":
+            body["temperature"] = float(TEMPERATURE) if TEMPERATURE else temperature
         data = json.dumps(body).encode()
         last = None
         for attempt in range(retries):
@@ -57,16 +67,16 @@ class DeepSeek:
                                                      "Authorization": "Bearer " + self.key})
             t0 = time.time()
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                with _OPENER.open(req, timeout=self.timeout) as r:
                     reply = json.load(r)
                 self.calls += 1
                 self.seconds += time.time() - t0
                 choice = reply["choices"][0]
                 text = choice["message"].get("content") or ""
-                if not text.strip() and choice.get("finish_reason") == "length" and body["max_tokens"] < 8000:
+                if not text.strip() and choice.get("finish_reason") == "length" and body[TOKEN_PARAM] < 8000:
                     # deepseek-flash reasons before answering (~450-950 tokens, sometimes more); when the budget
                     # runs out inside the reasoning the answer is empty -> ask again with a bigger budget
-                    body["max_tokens"] = min(8000, body["max_tokens"] * 2)
+                    body[TOKEN_PARAM] = min(8000, body[TOKEN_PARAM] * 2)
                     data = json.dumps(body).encode()
                     continue
                 return text

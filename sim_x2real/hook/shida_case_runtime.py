@@ -24,6 +24,9 @@ CASE = shida_cases.CASES.get(CASE_ID)
 TRAJ = os.environ.get("SHIDA_TRAJ_FILE", "/home/chase/LZX/shida/state/traj.jsonl")
 SCORE = os.environ.get("SHIDA_SCORE_FILE", "/home/chase/LZX/shida/state/score.json")
 AGENT_DONE = os.environ.get("SHIDA_AGENT_DONE_FILE", "/home/chase/LZX/shida/state/agent_done")
+# robot-time cap (2026-11-24): end the episode after this many policy requests (1 request = 32 steps = 1.07 s of
+# robot time), so a run's budget does not depend on how fast the GPU steps the sim (0 = no cap; wall timeout only)
+MAX_FRAMES = int(os.environ.get("SHIDA_MAX_FRAMES", "0"))
 STATE = {"frames": [], "done": False, "disturbed": False, "home_ok": 0, "towel0": None}
 for _f in (TRAJ, SCORE, AGENT_DONE):
     try:
@@ -165,14 +168,15 @@ def on_request(env, world: dict) -> None:
     home_ok = fr["home"] and all(v < 0.05 for v in fr["home"].values())
     STATE["home_ok"] = STATE["home_ok"] + 1 if home_ok else 0
     agent_done = os.path.exists(AGENT_DONE)
-    if (s["total"] >= s["max"] - 1e-6 and STATE["home_ok"] >= 2) or agent_done:
+    capped = bool(MAX_FRAMES) and fr["i"] + 1 >= MAX_FRAMES
+    if (s["total"] >= s["max"] - 1e-6 and STATE["home_ok"] >= 2) or agent_done or capped:
         STATE["done"] = True
     with open(TRAJ, "a") as f:
         f.write(json.dumps(fr) + "\n")
     tmp = SCORE + ".tmp"
     with open(tmp, "w") as f:
         json.dump({"case": CASE_ID, "frame": fr["i"], "step": fr["step"], "t": time.time(), "done": STATE["done"],
-                   "agent_done": agent_done, "disturbed": STATE["disturbed"], **s}, f)
+                   "agent_done": agent_done, "capped": capped, "disturbed": STATE["disturbed"], **s}, f)
     os.replace(tmp, SCORE)
 
 
