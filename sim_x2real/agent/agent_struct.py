@@ -27,7 +27,11 @@ import agent_proxy as ap
 from agent_super import SuperAgent
 from card import read_card
 
-ITEM_PATIENCE = int(os.environ.get("AGENT_ITEM_PATIENCE", "60"))   # chunks per object before trying another way
+ITEM_PATIENCE = int(os.environ.get("AGENT_ITEM_PATIENCE", "90"))   # chunks per wording before trying another way
+# v1.1 (2026-11-25, after the first runs): the words the agent says for a colour. In super's good D1 runs DeepSeek
+# said "ochre" / "earth yellow" / "light purple"; struct's plain "yellow" / "purple" never got a roll in (d1c3, d1b3).
+# "earth-yellow" is the organiser's name (土黄) for that roll.
+WORDS = {"d1": {"yellow": "earth-yellow", "purple": "light purple"}, "d3": {}}
 
 CAUTION = ('A wrong "yes" makes the robot skip work, a wrong "no" only costs a few seconds: answer yes only when you '
            'are sure. The head camera looks down at an angle, so objects behind or beside each other can look stacked '
@@ -116,6 +120,10 @@ class StructAgent(SuperAgent):
     def _d(self):
         return DEMOS[self.demo]
 
+    def w(self, c: str | None) -> str | None:
+        """The word said for a colour (commands and questions)."""
+        return WORDS.get(self.demo, {}).get(c, c) if c else c
+
     def _streak(self, key: str, cond: bool) -> int:
         self.runs[key] = self.runs.get(key, 0) + 1 if cond else 0
         return self.runs[key]
@@ -129,13 +137,13 @@ class StructAgent(SuperAgent):
         d, it = self._d(), self.items[self.k]
         if self.demo == "d3":
             tpl = d["place0"] if self.k == 0 else d["place"]
-            return tpl[it["alt"] % len(tpl)].format(c=it["c"], p=self._below(self.k))
-        return d["place"][it["alt"] % len(d["place"])].format(c=it["c"])
+            return tpl[it["alt"] % len(tpl)].format(c=self.w(it["c"]), p=self.w(self._below(self.k)))
+        return d["place"][it["alt"] % len(d["place"])].format(c=self.w(it["c"]))
 
     def _done_question(self, i: int) -> str:
-        d, c = self._d(), self.items[i]["c"]
+        d, c = self._d(), self.w(self.items[i]["c"])
         if self.demo == "d3":
-            return (d["done_q0"] if i == 0 else d["done_q"]).format(c=c, p=self._below(i))
+            return (d["done_q0"] if i == 0 else d["done_q"]).format(c=c, p=self.w(self._below(i)))
         return d["done_q"].format(c=c)
 
     # ------------------------------------------------------------------ LLM roles
@@ -180,13 +188,17 @@ class StructAgent(SuperAgent):
         qs = {}
         if not final and self.k < len(self.items):
             qs["cur"] = self._done_question(self.k)
-            qs["free"] = f"Is the {self.items[self.k]['c']} {d['obj']} free to grasp (nothing lying on top of it)?"
+            qs["free"] = f"Is the {self.w(self.items[self.k]['c'])} {d['obj']} free to grasp (nothing lying on top of it)?"
+            if self.demo == "d1":          # WALLX sometimes takes another roll that is needed too: follow it
+                for j in range(self.k + 1, len(self.items)):
+                    if self.items[j]["status"] == "todo":
+                        qs[f"holds{j}"] = f"Is a gripper holding the {self.w(self.items[j]['c'])} tape roll?"
         for i, it in enumerate(self.items):
             if it["status"] == "done":
                 qs[f"keep{i}"] = self._done_question(i)
         for c in self.exclude:
-            qs[f"held_{c}"] = f"Is a gripper holding a {c} {d['obj']}?"
-            qs[f"in_{c}"] = d["wrong_in_q"].format(c=c)
+            qs[f"held_{c}"] = f"Is a gripper holding a {self.w(c)} {d['obj']}?"
+            qs[f"in_{c}"] = d["wrong_in_q"].format(c=self.w(c))
         text = (f"Task: {self.task}\nQuestions:\n" + "\n".join(f"- {k}: {q}" for k, q in qs.items()) +
                 "\nAlso fill \"on_top\" for the current object if something lies on it.\nCurrent images:")
         out = self.llm.ask_json(CHECK, [{"type": "text", "text": text}] +
@@ -207,9 +219,9 @@ class StructAgent(SuperAgent):
             s_in = self._streak(f"in_{c}", a.get(f"in_{c}", False))
             s_held = self._streak(f"held_{c}", a.get(f"held_{c}", False))
             if fix is None and s_in >= ap.CONFIRM:
-                fix = d["undo_in"].format(c=c)
+                fix = d["undo_in"].format(c=self.w(c))
             elif fix is None and s_held >= ap.CONFIRM:
-                fix = f"put the {c} {d['obj']} back on the table"
+                fix = f"put the {self.w(c)} {d['obj']} back on the table"
         if fix:
             if fix != self.fix:
                 ap.log(event="corrective", command=fix, previous=self.fix, reason="excluded object")
@@ -239,12 +251,22 @@ class StructAgent(SuperAgent):
             ap.log(event="item_done", item=self.k, colour=it["c"], chunks=self.chunks)
             self._next()
             return
+        # 3b. D1: WALLX picked up another roll that is still needed -> let it finish that one (box points >> order points)
+        for j in range(self.k + 1, len(self.items)):
+            if self._streak(f"holds{j}", a.get(f"holds{j}", False)) >= ap.CONFIRM and self.items[j]["status"] == "todo":
+                ap.log(event="follow_held", was=it["c"], now=self.items[j]["c"])
+                self.items.insert(self.k, self.items.pop(j))
+                for key in [x for x in self.runs if x.startswith("holds")]:
+                    self.runs.pop(key)
+                self.items[self.k]["since"] = 0
+                self.chunks = 0
+                return
         # 4. no progress for a while: clear what lies on it, then another wording, then (D1 only) come back later
         if self.chunks >= ITEM_PATIENCE * (1 + it["tries"]):
             it["tries"] += 1
             top = norm(self.demo, (r["on_top"] or {}).get(it["c"], "none") or "none")
             if not a.get("free", True) and top and top != it["c"]:
-                self.fix, self.fix_kind = d["clear_top"].format(top=top, c=it["c"]), "clear"
+                self.fix, self.fix_kind = d["clear_top"].format(top=self.w(top), c=self.w(it["c"])), "clear"
                 ap.log(event="corrective", command=self.fix, reason="covered")
             elif it["tries"] <= 2:
                 it["alt"] += 1

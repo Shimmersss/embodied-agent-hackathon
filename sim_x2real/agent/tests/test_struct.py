@@ -94,7 +94,7 @@ sent = drive(a, D1, 80)
 print("1 D1:", sent)
 assert [x["c"] for x in a.items] == ["red", "black", "yellow", "purple"] and a.exclude == ["orange"]
 assert sent[:4] == ["put the red tape roll into the brown box", "put the black tape roll into the brown box",
-                    "put the yellow tape roll into the brown box", "put the purple tape roll into the brown box"], sent
+                    "put the earth-yellow tape roll into the brown box", "put the light purple tape roll into the brown box"], sent
 assert a.done and sent[-1] == "Return both arms to the home position."
 
 # 2. D3: referee takes the top cube off after three layers -> green (layer 3) reopened, tower resumes from green
@@ -150,12 +150,28 @@ def ans4(ids, n):
 ap, a, fake = load({"items": ["purple", "red"], "exclude": [], "present": ["purple", "red"]}, ans4, ["purple", "red"])
 sent = drive(a, D1, 40)
 print("4 covered:", sent)
-assert "take the red tape roll off the purple tape roll and put it on the table" in sent
-assert sent[-1].startswith("put the purple tape roll") or sent[-1].startswith("pick up the purple")
+assert "take the red tape roll off the light purple tape roll and put it on the table" in sent
+assert sent[-1].startswith("put the light purple tape roll") or sent[-1].startswith("pick up the light purple")
 
 # 5. not D1 / D3 -> the super agent (its own prompts), no struct parse
 ap, a, fake = load({}, lambda ids, n: {}, [])
 sent = drive(a, "Lift the towel off and leave it on one side of the table.", 6)
 print("5 fallback:", fake.systems[:3])
 assert "parse" not in fake.systems and a.demo is None
+# 6. D1: WALLX holds the black roll while the red one is asked for -> follow it (two looks), then back to red
+def ans6(ids, n):
+    out = {k: (k == "free" or k.startswith("keep")) for k in ids}
+    if "holds1" in ids and n in (2, 3):
+        out["holds1"] = True
+    if n >= 4 and "cur" in ids and n in (4, 5):
+        out["cur"] = True                     # the black roll goes in
+    return out
+
+
+ap, a, fake = load({"items": ["red", "black"], "exclude": [], "present": ["red", "black"]}, ans6, ["red", "black"])
+sent = drive(a, D1, 14)
+print("6 follow held:", sent, [(x["c"], x["status"]) for x in a.items])
+assert sent[:3] == ["put the red tape roll into the brown box", "put the black tape roll into the brown box",
+                    "put the red tape roll into the brown box"]
+assert a.items[0]["c"] == "black" and a.items[0]["status"] == "done"
 print("STRUCT OK")
