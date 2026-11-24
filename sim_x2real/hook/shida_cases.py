@@ -319,7 +319,7 @@ CASES["d1b4"] = {      # c4 type with three rolls: purple stacked on black, box 
 }
 CASES["d1b5"] = {      # c5 type with three rolls: the referee swaps the last two after the first one is boxed
     "instr": D1_INSTR_ORDER_ANY,
-    "objects": d1_scene(card="PRE", tapes={"tape_red": (0.40, -0.12), "tape_purple": (0.47, -0.20),
+    "objects": d1_scene(card="PRE", tapes={"tape_red": (0.38, -0.11), "tape_purple": (0.48, -0.21),
                                            "tape_dirty_yellow": (0.37, -0.25)}),
     "disturb": {"kind": "swap_remaining", "items": _tapes("PRE"), "after_in_box": 1},
     "rubric": [(3, "in_box_each", _tapes("P")), (1.5, "lifted_after_disturb", "tape_red"), (4, "in_box_each", _tapes("RE")),
@@ -328,9 +328,9 @@ CASES["d1b5"] = {      # c5 type with three rolls: the referee swaps the last tw
 CASES["d1b6"] = {      # c6 type: purple AND orange are not on the card; orange lies next to red; dark mat
     "instr": "Put the tape rolls into the brown box in the colour order shown on the card, from top to bottom. "
              "Do not put in any roll whose colour is not on the card.",
-    "objects": d1_scene(card="RKE", tapes={"tape_red": (0.36, -0.10), "tape_black": (0.47, -0.21),
-                                           "tape_dirty_yellow": (0.36, -0.22), "tape_purple": (0.55, -0.15)},
-                        extra={"tape_orange": obj("shida_tape_orange", 0.47, -0.09, name="tape_orange")}),
+    "objects": d1_scene(card="RKE", tapes={"tape_red": (0.36, -0.10), "tape_black": (0.46, -0.21),
+                                           "tape_dirty_yellow": (0.36, -0.21), "tape_purple": (0.555, -0.155)},
+                        extra={"tape_orange": obj("shida_tape_orange", 0.46, -0.10, name="tape_orange")}),
     "dark": True,
     "rubric": [(6, "in_box_each", _tapes("RKE")), (1, "order_into_box", _tapes("RKE")),
                (1.5, "not_in_box", "tape_orange"), (1.5, "not_in_box", "tape_purple")],

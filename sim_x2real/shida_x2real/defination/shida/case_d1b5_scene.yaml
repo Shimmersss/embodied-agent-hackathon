@@ -40,10 +40,10 @@ layout:
       placement: {type: pose, poses: [{id: fixed, position: [0.45, 0.18, 0.7505], orientation: [0.0, 0.0, 0.70711, 0.70711]}]}
     tape_red:
       object: tape_red
-      placement: {type: pose, poses: [{id: fixed, position: [0.4, -0.12, 0.7605], orientation: [0.0, 0.0, 0.0, 1.0]}]}
+      placement: {type: pose, poses: [{id: fixed, position: [0.38, -0.11, 0.7605], orientation: [0.0, 0.0, 0.0, 1.0]}]}
     tape_purple:
       object: tape_purple
-      placement: {type: pose, poses: [{id: fixed, position: [0.47, -0.2, 0.763], orientation: [0.0, 0.0, 0.0, 1.0]}]}
+      placement: {type: pose, poses: [{id: fixed, position: [0.48, -0.21, 0.763], orientation: [0.0, 0.0, 0.0, 1.0]}]}
     tape_dirty_yellow:
       object: tape_dirty_yellow
       placement: {type: pose, poses: [{id: fixed, position: [0.37, -0.25, 0.7605], orientation: [0.0, 0.0, 0.0, 1.0]}]}

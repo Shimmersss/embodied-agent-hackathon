@@ -45,16 +45,16 @@ layout:
       placement: {type: pose, poses: [{id: fixed, position: [0.36, -0.1, 0.7605], orientation: [0.0, 0.0, 0.0, 1.0]}]}
     tape_black:
       object: tape_black
-      placement: {type: pose, poses: [{id: fixed, position: [0.47, -0.21, 0.7605], orientation: [0.0, 0.0, 0.0, 1.0]}]}
+      placement: {type: pose, poses: [{id: fixed, position: [0.46, -0.21, 0.7605], orientation: [0.0, 0.0, 0.0, 1.0]}]}
     tape_dirty_yellow:
       object: tape_dirty_yellow
-      placement: {type: pose, poses: [{id: fixed, position: [0.36, -0.22, 0.7605], orientation: [0.0, 0.0, 0.0, 1.0]}]}
+      placement: {type: pose, poses: [{id: fixed, position: [0.36, -0.21, 0.7605], orientation: [0.0, 0.0, 0.0, 1.0]}]}
     tape_purple:
       object: tape_purple
-      placement: {type: pose, poses: [{id: fixed, position: [0.55, -0.15, 0.763], orientation: [0.0, 0.0, 0.0, 1.0]}]}
+      placement: {type: pose, poses: [{id: fixed, position: [0.555, -0.155, 0.763], orientation: [0.0, 0.0, 0.0, 1.0]}]}
     card:
       object: card
       placement: {type: pose, poses: [{id: fixed, position: [0.62, 0.03, 0.7502], orientation: [0.0, 0.0, 0.0, 1.0]}]}
     tape_orange:
       object: tape_orange
-      placement: {type: pose, poses: [{id: fixed, position: [0.47, -0.09, 0.7605], orientation: [0.0, 0.0, 0.0, 1.0]}]}
+      placement: {type: pose, poses: [{id: fixed, position: [0.46, -0.1, 0.7605], orientation: [0.0, 0.0, 0.0, 1.0]}]}
