@@ -27,6 +27,11 @@ AGENT_DONE = os.environ.get("SHIDA_AGENT_DONE_FILE", "/home/chase/LZX/shida/stat
 # robot-time cap (2026-11-24): end the episode after this many policy requests (1 request = 32 steps = 1.07 s of
 # robot time), so a run's budget does not depend on how fast the GPU steps the sim (0 = no cap; wall timeout only)
 MAX_FRAMES = int(os.environ.get("SHIDA_MAX_FRAMES", "0"))
+# Gripper force (2026-11-25): the robot asset drives each gripper with effort_limit_sim 200 N m (as much as a whole arm)
+# and stiffness 500; a real electric gripper squeezes a few N m. With "close" commands the fingers pressed into small
+# objects, which then slipped out of the CLOSED gripper or were thrown 40-72 cm (20 of 23 drops in rounds 6-7).
+# SHIDA_GRIP_EFFORT=<N m> caps the gripper drive and finger joints at the start of the run (our hook; asset untouched).
+GRIP_EFFORT = float(os.environ.get("SHIDA_GRIP_EFFORT", "0") or 0)
 STATE = {"frames": [], "done": False, "disturbed": False, "home_ok": 0, "towel0": None}
 for _f in (TRAJ, SCORE, AGENT_DONE):
     try:
@@ -41,11 +46,12 @@ def _r(v, n=4):
 
 def _frame(world: dict) -> dict:
     b = world.get("bodies", {})
-    tips = {}
+    tips, fingers = {}, {}
     for arm in ("left", "right"):
         a, c = b.get(f"{arm}_arm_gripper_left_tip_link"), b.get(f"{arm}_arm_gripper_right_tip_link")
         if a and c:
             tips[arm] = _r((np.asarray(a) + np.asarray(c)) / 2)
+            fingers[arm] = round(float(np.linalg.norm(np.asarray(a) - np.asarray(c))), 4)   # tip-to-tip gap (m)
     home = {}
     for arm in ("left", "right"):
         g, ref = world.get(f"{arm}_arm_gripper_base_link"), world.get(f"_{arm}_ee_ref")
@@ -55,7 +61,7 @@ def _frame(world: dict) -> dict:
             if not k.startswith("table")}
     towel = world.get("deformables", {}).get("towel", {}).get("nodes")
     root = world.get("robot_root") or {}
-    return {"i": len(STATE["frames"]), "step": world.get("step"), "objs": objs, "tips": tips, "home": home,
+    return {"i": len(STATE["frames"]), "step": world.get("step"), "objs": objs, "tips": tips, "gap": fingers, "home": home,
             "root": _r((root.get("pos") or [0, 0, 0]) + (root.get("quat_xyzw") or [0, 0, 0, 1])),
             "towel": [_r(n, 3) for n in towel] if towel else None, "events": []}
 
@@ -144,9 +150,22 @@ def _referee(env, F):
 
 
 # ------------------------------------------------------------------------------------------------ entry point
+def _limit_grip(env) -> None:
+    robot = env.unwrapped.scene["robot"]
+    ids, names = robot.find_joints(["left_arm_gripper.*", "right_arm_gripper.*"])
+    robot.write_joint_effort_limit_to_sim_index(limits=float(GRIP_EFFORT), joint_ids=ids)
+    print(f"[shida_case] gripper effort limit {GRIP_EFFORT} N m on {names}", flush=True)
+
+
 def on_request(env, world: dict) -> None:
     if CASE is None:
         return
+    if GRIP_EFFORT > 0 and not STATE.get("grip_set"):
+        STATE["grip_set"] = True
+        try:
+            _limit_grip(env)
+        except Exception as exc:
+            print(f"[shida_case] gripper effort limit failed: {exc!r}", flush=True)
     fr = _frame(world)
     F = STATE["frames"]
     F.append(fr)

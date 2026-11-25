@@ -4,6 +4,7 @@
 # Same settings for every run: real WALLX, 260 requests = the real robot's 8 minutes (organiser: 8 min per case; in sync
 # mode each 1.08 s chunk is followed by ~0.8 s of inference, so 8 min hold ~255 chunks; 2026-11-25), on-site agent rules.
 # Job variant "onsite" runs the on-site end-to-end path instead (onsite_sim.sh, agent struct).
+# Job line: <tag> <case> <variant> <ds|gpt> [ENV=VAL,ENV=VAL]  (e.g. SHIDA_GRIP_EFFORT=5)
 cd /home/chase/LZX
 Q=${1:-shida/state/q5/jobs.txt}
 export SHIDA_BACKEND=real CASE_TIMEOUT=2400 SHIDA_MAX_FRAMES=${SHIDA_MAX_FRAMES:-260} AGENT_PUT_SENSOR=0 AGENT_NO_HOME=1 SHIDA_SLOTS="a b"
@@ -13,6 +14,7 @@ while true; do
   set -- $job
   (
     export AGENT_VARIANT=$3
+    if [ -n "$5" ]; then for kv in ${5//,/ }; do export "$kv"; done; fi     # optional 5th field: ENV=VAL,ENV=VAL
     if [ "$3" = struct5 ]; then export AGENT_VARIANT=struct AGENT_STRUCT_DEMOS=all; fi   # struct on all five Demos
     if [ "$4" = gpt ]; then
       export AGENT_MODEL=gpt-6.2-astra DEEPSEEK_BASE_URL=https://api.hzapi.vip/v1 \
