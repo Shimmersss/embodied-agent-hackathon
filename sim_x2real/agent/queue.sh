@@ -13,6 +13,7 @@ while true; do
   set -- $job
   (
     export AGENT_VARIANT=$3
+    if [ "$3" = struct5 ]; then export AGENT_VARIANT=struct AGENT_STRUCT_DEMOS=all; fi   # struct on all five Demos
     if [ "$4" = gpt ]; then
       export AGENT_MODEL=gpt-6.2-astra DEEPSEEK_BASE_URL=https://api.hzapi.vip/v1 \
              DEEPSEEK_KEY_FILE=/home/chase/LZX/shida/agent/.gpt_key DEEPSEEK_TOKEN_PARAM=max_completion_tokens \

@@ -47,7 +47,7 @@ def state():
 def load(parse, answer, card_bars):
     os.environ.update(AGENT_VARIANT="struct", AGENT_DIR=tempfile.mkdtemp(), AGENT_WARMUP_CHUNKS="1", AGENT_DONE_FILE="",
                       AGENT_VERIFY_EVERY="2", AGENT_MIN_CHUNKS="1", AGENT_NO_HOME="1", AGENT_CALM="1",
-                      AGENT_ITEM_PATIENCE="12")
+                      AGENT_ITEM_PATIENCE="12", AGENT_STRUCT_DEMOS="all")
     import agent_proxy
     importlib.reload(agent_proxy)
     import agent_super
@@ -154,9 +154,9 @@ print("4 covered:", sent)
 assert "take the red tape roll off the light purple tape roll and put it on the table" in sent
 assert sent[-1].startswith("put the light purple tape roll") or sent[-1].startswith("pick up the light purple")
 
-# 5. not D1 / D3 -> the super agent (its own prompts), no struct parse
+# 5. a task struct does not know -> the super agent (its own prompts), no struct parse
 ap, a, fake = load({}, lambda ids, n: {}, [])
-sent = drive(a, "Lift the towel off and leave it on one side of the table.", 6)
+sent = drive(a, "Pour the water into the glass.", 6)
 print("5 fallback:", fake.systems[:3])
 assert "parse" not in fake.systems and a.demo is None
 # 6. D1: WALLX holds the black roll while the red one is asked for -> follow it (two looks), then back to red
@@ -204,4 +204,55 @@ sent = drive(a, D1, 24)
 print("8 extra in box:", sent)
 assert "take the earth-yellow tape roll out of the brown box and put it on the table" in sent
 assert sent[-1].startswith("put the light purple tape roll") or sent[-1].startswith("pick up the light purple")
+# 9. D2: short one-object commands from the parsed plate assignment; the marker pen is watched
+D2T = ("Sort each item onto the plate of the matching colour: recyclables (drink bottle, playing-card box) on the blue plate, "
+       "hazardous waste (battery) on the red plate, other waste (tissue pack) on the yellow plate. The bottle must stand "
+       "upright. Do not move the marker pen.")
+
+
+def ans9(ids, n):
+    out = {k: k.startswith("keep") for k in ids}
+    out["cur"] = n % 4 in (1, 2)                  # each object confirmed by two looks in a row
+    out["held_marker pen"] = n in (3, 4)
+    return out
+
+
+ap, a, fake = load({"move": [{"object": "small black battery", "plate": "red"}, {"object": "drink bottle", "plate": "blue"},
+                             {"object": "playing card box", "plate": "blue"}, {"object": "tissue", "plate": "yellow"}],
+                    "exclude": ["marker pen"], "box_side": None}, ans9, [])
+sent = drive(a, D2T, 40)
+print("9 D2:", sent)
+assert a.demo == "d2" and [x["c"] for x in a.items] == ["battery", "drink bottle", "playing-card box", "tissue pack"]
+assert sent[0] == "put the battery onto the red plate"
+assert "put the drink bottle upright onto the blue plate" in sent and "put the marker pen back on the table" in sent
+assert all(len(x.split()) <= 12 for x in sent if x != ap.HOME)
+
+# 10. D4: towel first (to the side away from the box), then items; the referee covering again reopens the towel step
+D4T = "Lift the towel off and leave it on one side of the table, then put all four uncovered items into the brown box."
+st10 = {"covered_again": False}
+
+
+def ans10(ids, n):
+    out = {k: k.startswith("keep") for k in ids}
+    out["cur"] = n in (1, 2, 5, 6, 9, 10)
+    if 7 <= n <= 8:
+        out["keep0"] = False                       # referee put the towel back
+    return out
+
+
+ap, a, fake = load({"move": ["battery", "tissue pack", "playing-card box", "red tape roll"], "exclude": [], "box_side": "left"}, ans10, [])
+sent = drive(a, D4T, 40)
+print("10 D4:", sent)
+assert sent[0] == "lift the towel off and put it on the right side of the table"
+assert sent[1] == "put the battery into the brown box"
+assert sent.count("lift the towel off and put it on the right side of the table") == 2, "towel step reopened after the referee"
+
+# 11. D5: spread -> fold -> fold again -> into the box, strictly in that order
+D5T = "Spread the towel flat, fold it in half twice, then put the folded towel into the brown box."
+ap, a, fake = load({}, lambda ids, n: {**{k: k.startswith("keep") for k in ids}, "cur": n % 4 in (1, 2)}, [])
+sent = drive(a, D5T, 40)
+print("11 D5:", sent)
+assert sent[:4] == ["spread the towel flat on the table", "fold the towel in half", "fold the towel in half again",
+                    "put the folded towel into the brown box"]
+assert "parse" not in fake.systems                   # D5 steps come from the task text, no LLM parse
 print("STRUCT OK")

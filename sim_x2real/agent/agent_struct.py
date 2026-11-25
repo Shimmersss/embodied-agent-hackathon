@@ -45,6 +45,9 @@ HINTS = {
            "peach roll is yellow, not orange."),
     "d3": ("red; yellow; green = lime green; blue = light blue / cyan; orange = only a saturated orange cube that is "
            "clearly not red."),
+    "d2": "battery = the small cylinder; drink bottle; playing-card box = the small flat box; tissue pack; marker pen.",
+    "d4": "towel = the large cloth; battery; tissue pack; playing-card box; red tape roll; hand towel = a small folded towel.",
+    "d5": "towel = the cloth to fold.",
 }
 
 DEMOS = {
@@ -63,6 +66,12 @@ DEMOS = {
            "wrong_in_q": "Is a {c} cube on the pink plate or on the tower?",
            "undo_in": "take the {c} cube off the pink plate and put it on the table",
            "clear_top": "take the {top} cube off the {c} cube and put it on the table"},
+    "d2": {"obj": "item", "target": "the plates", "wrong_in_q": "Is the {c} lying on one of the plates?",
+           "undo_in": "put the {c} back on the table", "held_q": "Is a gripper holding the {c}?"},
+    "d4": {"obj": "item", "target": "the brown box", "wrong_in_q": "Is the {c} inside the brown box?",
+           "undo_in": "take the {c} out of the brown box and put it on the table", "held_q": "Is a gripper holding the {c}?"},
+    "d5": {"obj": "towel", "target": "the brown box", "wrong_in_q": "Is the {c} inside the brown box?",
+           "undo_in": "put the {c} back on the table", "held_q": "Is a gripper holding the {c}?"},
 }
 
 # words a card reader / LLM may use -> the canonical colour of each Demo (order matters: orange before red/yellow)
@@ -95,18 +104,103 @@ Reply {"answers": {"<question id>": true|false, ...}, "on_top": {"<colour>": "<c
 "in_target": ["<colour of every object lying inside the target now, one entry per object>"], "seen": "<one sentence>"}"""
 
 
+# ---------------------------------------------------------------- D2 / D4 / D5 as steps (2026-11-25)
+# Root cause of the D2/D4 failures in round 7: the super agent wrote long free-text commands (24-43 words, "the small
+# black cylinder with the yellow cap", "the pink ring", several objects in one sentence). Here, as for D1/D3, code
+# writes every command from short templates, one object or one towel action at a time; the LLM only parses the task
+# into fixed vocabulary. Enabled per Demo with AGENT_STRUCT_DEMOS (default d1,d3; "all" = d1-d5).
+STRUCT_DEMOS = {x.strip() for x in os.environ.get("AGENT_STRUCT_DEMOS", "d1,d3").split(",") if x.strip()}
+if "all" in STRUCT_DEMOS:
+    STRUCT_DEMOS = {"d1", "d2", "d3", "d4", "d5"}
+OBJ_WORDS = {      # canonical name -> words the LLM may use
+    "battery": ["battery"], "drink bottle": ["bottle", "drink", "can"], "playing-card box": ["card box", "playing", "cardbox"],
+    "tissue pack": ["tissue", "napkin"], "red tape roll": ["tape", "roll", "ring"], "marker pen": ["marker", "pen"],
+    "hand towel": ["hand towel", "small towel", "hand-towel"],
+}
+PLATES = ("red", "blue", "yellow", "pink")
+
+
+def norm_obj(word: str) -> str | None:
+    w = str(word).lower()
+    if "hand towel" in w or "small towel" in w:
+        return "hand towel"
+    for name, keys in OBJ_WORDS.items():
+        if any(k in w for k in keys):
+            return name
+    return None
+
+
+PARSE_STEPS = """You turn a table-top robot task into a checklist. Reply with JSON only.
+Name objects ONLY with these words: {vocab}.
+- "move": the objects the task asks to move{move_detail}. Only objects the task asks for.
+- "exclude": objects on the table that must NOT be moved (e.g. "do not move the other items", a marker pen, a small
+  hand towel).
+- "box_side": on which side of the table the brown box stands, as the robot sees it (image left = robot's left):
+  "left" or "right" (or null if there is no box).
+Reply {{"move": [..], "exclude": [..], "box_side": "left|right|null", "notes": "<one sentence>"}}"""
+
+
+def item_steps(demo: str, move: list, box_side: str | None) -> list:
+    """The checklist as steps; each step has its own commands (templates) and done question."""
+    steps = []
+    if demo == "d2":
+        for m in move:
+            n, p = m["object"], m["plate"]
+            if n == "drink bottle":
+                cmds = [f"put the drink bottle upright onto the {p} plate", f"stand the drink bottle upright on the {p} plate"]
+                q = f"Is the drink bottle standing upright on the {p} plate (released, not held)?"
+            else:
+                cmds = [f"put the {n} onto the {p} plate", f"pick up the {n} and put it on the {p} plate"]
+                q = f"Is the {n} lying on the {p} plate (released, not held)?"
+            steps.append({"c": n, "kind": "item", "cmds": cmds, "q": q})
+    elif demo == "d4":
+        side = "right" if box_side == "left" else "left"          # leave the towel away from the box
+        steps.append({"c": "towel", "kind": "towel", "first": True,
+                      "cmds": [f"lift the towel off and put it on the {side} side of the table",
+                               f"pick up the towel and move it to the {side} side of the table"],
+                      "q": f"Is the towel lying on the {side} side of the table, with none of the items under it?"})
+        for n in move:
+            steps.append({"c": n, "kind": "item", "cmds": [f"put the {n} into the brown box", f"pick up the {n} and put it in the brown box"],
+                          "q": f"Is the {n} inside the brown box (released, not held)?"})
+    return steps
+
+
+def d5_steps(task: str) -> list:
+    low = task.lower()
+    steps = []
+    if "spread" in low or "flat" in low or "unfold" in low:
+        steps.append({"c": "spread", "kind": "towel", "cmds": ["spread the towel flat on the table", "unfold the towel and lay it flat"],
+                      "q": "Is the towel lying flat and fully spread out on the table (no corner folded over)?"})
+    steps.append({"c": "fold1", "kind": "towel", "cmds": ["fold the towel in half", "fold the towel in half once"],
+                  "q": "Is the towel folded in half (two layers, about half its flat size), lying on the table or in the box?"})
+    steps.append({"c": "fold2", "kind": "towel", "cmds": ["fold the towel in half again", "fold the folded towel in half once more"],
+                  "q": "Is the towel folded in half twice (about a quarter of its flat size), lying on the table or in the box?"})
+    if "box" in low:
+        steps.append({"c": "box", "kind": "towel", "cmds": ["put the folded towel into the brown box",
+                                                            "pick up the folded towel and put it in the brown box"],
+                      "q": "Is the folded towel inside the brown box (released, not held)?"})
+    return steps
+
+
 def demo_of(task: str) -> str | None:
     low = task.lower()
-    if "tape" in low and "box" in low:
-        return "d1"
-    if "cube" in low and ("stack" in low or "plate" in low or "tower" in low):
-        return "d3"
-    return None
+    d = None
+    if "tape" in low and "box" in low and "towel" not in low:
+        d = "d1"
+    elif "cube" in low and ("stack" in low or "plate" in low or "tower" in low):
+        d = "d3"
+    elif "fold" in low and "towel" in low:
+        d = "d5"
+    elif "towel" in low and "box" in low:
+        d = "d4"
+    elif "plate" in low and any(k in low for k in ("battery", "bottle", "tissue", "card box", "waste", "recycl")):
+        d = "d2"
+    return d if d in STRUCT_DEMOS else None
 
 
 def norm(demo: str, word: str) -> str | None:
     w = str(word).lower()
-    for k, c in SYNONYMS[demo]:
+    for k, c in SYNONYMS.get(demo, []):       # D2 / D4 / D5 steps are not colours
         if k in w:
             return c
     return None
@@ -148,12 +242,16 @@ class StructAgent(SuperAgent):
         if self.fix:
             return self.fix
         d, it = self._d(), self.items[self.k]
+        if "cmds" in it:
+            return it["cmds"][it["alt"] % len(it["cmds"])]
         if self.demo == "d3":
             tpl = d["place0"] if self.k == 0 else d["place"]
             return tpl[it["alt"] % len(tpl)].format(c=self.w(it["c"]), p=self.w(self._below(self.k)))
         return d["place"][it["alt"] % len(d["place"])].format(c=self.w(it["c"]))
 
     def _done_question(self, i: int) -> str:
+        if "q" in self.items[i]:
+            return self.items[i]["q"]
         d, c = self._d(), self.w(self.items[i]["c"])
         if self.demo == "d3":
             return (d["done_q0"] if i == 0 else d["done_q"]).format(c=c, p=self.w(self._below(i)))
@@ -161,6 +259,8 @@ class StructAgent(SuperAgent):
 
     # ------------------------------------------------------------------ LLM roles
     def parse(self, views: dict):
+        if self.demo in ("d2", "d4", "d5"):
+            return self.parse_steps(views)
         d = self._d()
         card = None
         if "card" in self.task.lower() and views.get("camera_front"):
@@ -197,12 +297,47 @@ class StructAgent(SuperAgent):
         ap.log(event="plan", variant="struct", demo=self.demo, items=uniq, exclude=self.exclude, present=present,
                stacked=out.get("stacked"), notes=out.get("notes"), card=bars)
 
+    def parse_steps(self, views: dict):
+        """D2 / D4: the LLM names what to move (fixed vocabulary), code checks it and builds the steps; D5 from text."""
+        box_side, move, exclude, notes = None, [], [], None
+        if self.demo in ("d2", "d4"):
+            detail = (", each with its plate colour: [{\"object\": \"...\", \"plate\": \"red|blue|yellow|pink\"}] "
+                      "(the plate the task assigns it to)") if self.demo == "d2" else " into the brown box"
+            vocab = "battery, drink bottle, playing-card box, tissue pack, marker pen" if self.demo == "d2" else \
+                "towel, battery, tissue pack, playing-card box, red tape roll, hand towel"
+            out = self.llm.ask_json(PARSE_STEPS.format(vocab=vocab, move_detail=detail),
+                                    [{"type": "text", "text": f"Task: {self.task}\nHead camera image:"}] +
+                                    self._views(views, ("camera_front",)), max_tokens=3000)
+            notes = out.get("notes")
+            box_side = out.get("box_side") if out.get("box_side") in ("left", "right") else None
+            for m in out.get("move", []):
+                if self.demo == "d2" and isinstance(m, dict):
+                    n, p = norm_obj(m.get("object", "")), str(m.get("plate", "")).lower()
+                    if n and n != "marker pen" and p in PLATES and n not in [x["object"] for x in move]:
+                        move.append({"object": n, "plate": p})
+                elif self.demo == "d4":
+                    n = norm_obj(m if isinstance(m, str) else m.get("object", ""))
+                    if n and n not in ("hand towel",) and n not in move and "towel" != n:
+                        move.append(n)
+            exclude = [x for x in dict.fromkeys(norm_obj(e) for e in out.get("exclude", [])) if x]
+            self.items = [dict(st, status="todo", tries=0, since=0, alt=0) for st in item_steps(self.demo, move, box_side)]
+        else:
+            self.items = [dict(st, status="todo", tries=0, since=0, alt=0) for st in d5_steps(self.task)]
+        moving = {x["c"] for x in self.items}
+        self.exclude = [e for e in exclude if e not in moving]
+        self.ordered = self.demo == "d5"            # D2 / D4 items in any order (D4: the towel step stays first)
+        self.k = 0
+        self._save(views, "plan")
+        ap.log(event="plan", variant="struct", demo=self.demo, steps=[x["cmds"][0] for x in self.items],
+               exclude=self.exclude, box_side=box_side, notes=notes)
+
     def check(self, views: dict, final: bool = False) -> dict:
         d = self._d()
         qs = {}
         if not final and self.k < len(self.items):
             qs["cur"] = self._done_question(self.k)
-            qs["free"] = f"Is the {self.w(self.items[self.k]['c'])} {d['obj']} free to grasp (nothing lying on top of it)?"
+            if self.demo in ("d1", "d3"):
+                qs["free"] = f"Is the {self.w(self.items[self.k]['c'])} {d['obj']} free to grasp (nothing lying on top of it)?"
             if self.demo == "d1":          # WALLX sometimes takes a roll that comes later: see _apply 3b
                 for j in range(self.k + 1, len(self.items)):
                     if self.items[j]["status"] == "todo":
@@ -211,7 +346,7 @@ class StructAgent(SuperAgent):
             if it["status"] == "done":
                 qs[f"keep{i}"] = self._done_question(i)
         for c in self.exclude:
-            qs[f"held_{c}"] = f"Is a gripper holding a {self.w(c)} {d['obj']}?"
+            qs[f"held_{c}"] = d["held_q"].format(c=c) if "held_q" in d else f"Is a gripper holding a {self.w(c)} {d['obj']}?"
             qs[f"in_{c}"] = d["wrong_in_q"].format(c=self.w(c))
         text = (f"Task: {self.task}\nColour names: {HINTS[self.demo]}\nQuestions:\n" +
                 "\n".join(f"- {k}: {q}" for k, q in qs.items()) +
@@ -239,7 +374,7 @@ class StructAgent(SuperAgent):
             if fix is None and s_in >= ap.CONFIRM:
                 fix = d["undo_in"].format(c=self.w(c))
             elif fix is None and s_held >= ap.CONFIRM:
-                fix = f"put the {self.w(c)} {d['obj']} back on the table"
+                fix = f"put the {c} back on the table" if "held_q" in d else f"put the {self.w(c)} {d['obj']} back on the table"
         # 1b. D1: a roll in the box that the ledger does not expect (a look-alike the model calls by another colour,
         #     or a later roll put in out of order): take it out. The current roll may be on its way in, so it is
         #     never "extra". Robust to colour-naming slips: it only needs "one roll too many".
@@ -264,7 +399,7 @@ class StructAgent(SuperAgent):
                     self.items[j]["status"] = "todo"
                     self.runs.pop(f"keep{j}", None)
                 ap.log(event="reopen", item=i, colour=it["c"], reopened=[self.items[j]["c"] for j in reopen])
-                self.k = min(self.k, i) if self.demo == "d3" else self.k
+                self.k = min(self.k, i) if (self.demo == "d3" or it.get("first")) else self.k
                 self.history.append({"step": it["c"], "result": "disturbed"})
                 self.chunks = 0
                 break
@@ -308,7 +443,8 @@ class StructAgent(SuperAgent):
             elif it["tries"] <= 2:
                 it["alt"] += 1
                 ap.log(event="rephrase", item=self.k, command=self.command())
-            elif self.demo == "d1" and not self.ordered and any(x["status"] == "todo" for j, x in enumerate(self.items) if j != self.k):
+            elif (self.demo in ("d1", "d2") or it.get("kind") == "item") and not self.ordered and not it.get("first") \
+                    and any(x["status"] == "todo" for j, x in enumerate(self.items) if j != self.k):
                 ap.log(event="skip", item=self.k, colour=it["c"])          # no order required: do the others first
                 self.items.append(self.items.pop(self.k))
                 self._next()
