@@ -364,4 +364,10 @@ for bars in (["dark red", "black", "ochre", "aubergine"], ["deep red", "black", 
     sent = drive(a, D1, 3)
     print("15 card", bars, "->", [x["c"] for x in a.items], "exclude", a.exclude)
     assert [x["c"] for x in a.items] == ["red", "black", "yellow", "purple"] and "purple" not in a.exclude
+# 16. d4c1: towel only, no box in the task -> still D4 (struct), one towel step with the organiser's sentence
+D4C1 = "Lift the towel off and leave it on one side of the table."
+ap, a, fake = load({"move": [], "exclude": [], "box_side": "left"}, lambda ids, n: {k: k.startswith("keep") for k in ids}, [])
+sent = drive(a, D4C1, 4)
+print("16 d4c1:", a.demo, [x["c"] for x in a.items], sent[:1])
+assert a.demo == "d4" and [x["c"] for x in a.items] == ["towel"] and sent[0] == D4C1
 print("STRUCT OK")

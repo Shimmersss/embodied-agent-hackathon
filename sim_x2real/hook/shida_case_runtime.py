@@ -253,7 +253,7 @@ def _zfold3(s_, a, b):
     return pos, layer
 
 
-DROP_LIFT, DROP_UP, DROP_HOLD = 0.27, 40, 25          # m, steps lifting, steps holding (30 steps = 1 s)
+DROP_LIFT, DROP_UP, DROP_HOLD, DROP_SETTLE = 0.27, 40, 25, 45   # m, steps lifting / holding / settling (30 = 1 s)
 
 
 def _towel_drop(k: str, towel) -> None:
@@ -268,13 +268,26 @@ def _towel_drop(k: str, towel) -> None:
     if st is None:
         c = pos.mean(dim=0)
         idx = torch.nonzero(torch.linalg.norm(pos[:, :2] - c[:2], dim=1) < 0.025).flatten()
-        st = ASSIST["drop"][k] = {"t": 0, "idx": idx, "p0": pos[idx].clone()}
+        st = ASSIST["drop"][k] = {"t": 0, "idx": idx, "p0": pos[idx].clone(), "c0": c.clone()}
         print(f"[shida_case] towel_start_shape {k}: pinch {len(idx)} centre nodes and drop", flush=True)
     st["t"] += 1
     t = st["t"]
+    ids = torch.tensor([0], dtype=torch.int32, device=pos.device)
     if t > DROP_UP + DROP_HOLD:                          # let go: the towel falls into a heap
+        if t == DROP_UP + DROP_HOLD + 1:
+            print(f"[shida_case] towel_start_shape {k}: released", flush=True)
+        if t < DROP_UP + DROP_HOLD + DROP_SETTLE:
+            return
+        # the swing at release threw the heap 20-40 cm (first try): put the settled heap back where the case puts it
+        c = pos.mean(dim=0)
+        pos[:, 0] += st["c0"][0] - c[0]
+        pos[:, 1] += st["c0"][1] - c[1]
+        pos[:, 2] = torch.clamp(pos[:, 2], min=shida_cases.TZ + 0.002)
+        towel.write_nodal_pos_to_sim_index(pos[None].contiguous(), env_ids=ids)
+        towel.write_nodal_velocity_to_sim_index(torch.zeros_like(pos)[None].contiguous(), env_ids=ids)
         ASSIST["shaped"].add(k)
-        print(f"[shida_case] towel_start_shape {k}: released", flush=True)
+        print(f"[shida_case] towel_start_shape {k}: heap {np.ptp(pos[:, 0].cpu().numpy()):.2f} x "
+              f"{np.ptp(pos[:, 1].cpu().numpy()):.2f} m, moved back to {[round(float(v), 3) for v in st['c0'][:2]]}", flush=True)
         return
     f = min(1.0, t / DROP_UP)
     tgt = st["p0"].clone()
@@ -285,7 +298,6 @@ def _towel_drop(k: str, towel) -> None:
     vel = towel.data.nodal_vel_w
     vel = (vel.torch if hasattr(vel, "torch") else vel)[0].clone()
     vel[st["idx"]] = 0.0
-    ids = torch.tensor([0], dtype=torch.int32, device=pos.device)
     towel.write_nodal_pos_to_sim_index(pos[None].contiguous(), env_ids=ids)
     towel.write_nodal_velocity_to_sim_index(vel[None].contiguous(), env_ids=ids)
 

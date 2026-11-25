@@ -256,8 +256,8 @@ def demo_of(task: str) -> str | None:
         d = "d3"
     elif "fold" in low and "towel" in low:
         d = "d5"
-    elif "towel" in low and "box" in low:
-        d = "d4"
+    elif "towel" in low and any(k in low for k in ("box", "lift", "uncover", "side of the table")):
+        d = "d4"          # audit 2026-11-25: d4c1 ("Lift the towel off ...") has no box and fell back to super
     elif "plate" in low and any(k in low for k in ("battery", "bottle", "tissue", "card box", "waste", "recycl")):
         d = "d2"
     return d if d in STRUCT_DEMOS else None
