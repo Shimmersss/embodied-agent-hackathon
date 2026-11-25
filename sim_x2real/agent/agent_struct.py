@@ -351,11 +351,17 @@ class StructAgent(SuperAgent):
         card = None
         card_words = d["colours"]
         if "card" in self.task.lower() and views.get("camera_front"):
-            try:
-                card = read_card(self.llm, views["camera_front"], os.path.join(ap.STATE_DIR, "frames", "card_crop.jpg"), colours=card_words)
-            except Exception as exc:
-                card = {"found": False, "error": repr(exc)}
-            ap.log(event="card", **card)
+            # two tries: without the card the head-image fallback dropped a colour on the dark mat (audit
+            # 2026-11-25: d1c6 excluded purple, d3c6 green), so a failed read is retried before falling back
+            for attempt in (1, 2):
+                try:
+                    os.makedirs(os.path.join(ap.STATE_DIR, "frames"), exist_ok=True)
+                    card = read_card(self.llm, views["camera_front"], os.path.join(ap.STATE_DIR, "frames", "card_crop.jpg"), colours=card_words)
+                except Exception as exc:
+                    card = {"found": False, "error": repr(exc)}
+                ap.log(event="card", attempt=attempt, **card)
+                if card.get("found"):
+                    break
         raw_bars = list((card or {}).get("bars", [])) if card and card.get("found") else []
         bars = [norm(self.demo, b) for b in raw_bars]
         text = f"Task: {self.task}\n"
@@ -450,11 +456,15 @@ class StructAgent(SuperAgent):
         bars, card = [], {}
         card_words = ["white", "pink"]
         if views.get("camera_front"):
-            try:
-                card = read_card(self.llm, views["camera_front"], os.path.join(ap.STATE_DIR, "frames", "card_crop.jpg"), colours=card_words)
-            except Exception as exc:
-                card = {"found": False, "error": repr(exc)}
-            ap.log(event="card", **card)
+            for attempt in (1, 2):
+                try:
+                    os.makedirs(os.path.join(ap.STATE_DIR, "frames"), exist_ok=True)
+                    card = read_card(self.llm, views["camera_front"], os.path.join(ap.STATE_DIR, "frames", "card_crop.jpg"), colours=card_words)
+                except Exception as exc:
+                    card = {"found": False, "error": repr(exc)}
+                ap.log(event="card", attempt=attempt, **card)
+                if card.get("found"):
+                    break
             bars = [c for c in (d5_colour(b) for b in (card.get("bars") or [])) if c]
         order = list(dict.fromkeys(bars))
         if len(order) < 2:

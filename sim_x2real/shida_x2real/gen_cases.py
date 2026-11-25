@@ -112,7 +112,8 @@ graph_task_generator:
   - {{id: goal, include: shida/case_{cid}_goal.yaml, score: 10}}
   edges: []
 """)
-    for sfx, policy, port in (("", "policy_wallx_quanta.yaml", 8001), ("_b", "policy_wallx_quanta_b.yaml", 8011)):
+    for sfx, policy, port in (("", "policy_wallx_quanta.yaml", 8001), ("_b", "policy_wallx_quanta_b.yaml", 8011),
+                              ("_c", "policy_wallx_quanta_c.yaml", 8021)):     # slot c: probes / a third sim
         write_suite(cid, c, sfx, policy)
 
 

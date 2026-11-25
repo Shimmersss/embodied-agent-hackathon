@@ -177,6 +177,9 @@ for order in CARD_ORDERS:
 # (no margin), top half white with a thin black frame, bottom half pink (or the reverse). 10 x 14.4 cm (the photo's
 # 427 : 616 aspect; the printed size is assumed). Origin at centre, +x = far edge = top of the card.
 D5_CARDS = {"oWN", "oNW"}
+# Bars sit 2 mm above the paper (BAR_Z = centre). At 0.4 mm they vanished at the head pitch 0.24 viewing angle
+# (the renderer's depth precision; the D5 card showed as plain white paper); 2 mm is invisible in the image.
+BAR_T, BAR_Z = 0.001, 0.0025
 CARD_X, CARD_Y, FRAME = 0.10, 0.144, 0.002
 for kind in D5_CARDS:
     p = Prop(f"card_{kind}", 0.01, kinematic=True)
@@ -184,13 +187,13 @@ for kind in D5_CARDS:
     for i, c in enumerate(kind[1:]):                 # i = 0: top (far) half
         x = (0.5 - i) * CARD_X / 2
         if c == "N":
-            p.box((CARD_X / 2, CARD_Y, 0.0004), (x, 0, 0.0012), BAR["N"], collide=False)
+            p.box((CARD_X / 2, CARD_Y, BAR_T), (x, 0, BAR_Z), BAR["N"], collide=False)
         else:                                        # white half: black frame on its four edges
-            for size, pos in (((FRAME, CARD_Y, 0.0004), (x + CARD_X / 4 - FRAME / 2, 0)),
-                              ((FRAME, CARD_Y, 0.0004), (x - CARD_X / 4 + FRAME / 2, 0)),
-                              ((CARD_X / 2, FRAME, 0.0004), (x, CARD_Y / 2 - FRAME / 2)),
-                              ((CARD_X / 2, FRAME, 0.0004), (x, -CARD_Y / 2 + FRAME / 2))):
-                p.box(size, (pos[0], pos[1], 0.0012), BAR["K"], collide=False)
+            for size, pos in (((FRAME, CARD_Y, BAR_T), (x + CARD_X / 4 - FRAME / 2, 0)),
+                              ((FRAME, CARD_Y, BAR_T), (x - CARD_X / 4 + FRAME / 2, 0)),
+                              ((CARD_X / 2, FRAME, BAR_T), (x, CARD_Y / 2 - FRAME / 2)),
+                              ((CARD_X / 2, FRAME, BAR_T), (x, -CARD_Y / 2 + FRAME / 2))):
+                p.box(size, (pos[0], pos[1], BAR_Z + 0.0002), BAR["K"], collide=False)
     p.save()
 for kind, cols in CARD.items():
     if kind in D5_CARDS:
@@ -200,7 +203,7 @@ for kind, cols in CARD.items():
     p.box((0.016 * nb + 0.02, 0.08, 0.001), (0, 0, 0.0005), COL["paper"])
     for i, rgb in enumerate(cols):       # bar 0 = far edge (+x) = "top" of the card
         x = (nb / 2 - i - 0.5) * 0.016
-        p.box((0.012, 0.06, 0.0004), (x, 0, 0.0012), rgb, collide=False)
+        p.box((0.012, 0.06, BAR_T), (x, 0, BAR_Z), rgb, collide=False)
     p.save()
 
 # ---------------------------------------------------------------- tape rolls (r_out 0.045, r_in 0.029), origin at centre
@@ -273,11 +276,11 @@ TOWEL_X, TOWEL_Y, TOWEL_D = 0.30, 0.40, 0.02       # organiser's advice: 400 x 3
 NX, NY = int(round(TOWEL_X / TOWEL_D)) + 1, int(round(TOWEL_Y / TOWEL_D)) + 1
 
 
-# From photos/towel_white.jpg (sRGB 249, 224, 182) and towel_pink.jpg (245, 207, 167), converted to LINEAR for the
-# shader: the sRGB numbers used as linear rendered both towels near-grey and alike (pink 209,196,185 vs white
-# 204,205,197 in the head camera; DeepSeek took the pink towel for the white one in the d5t1 rerun). The real towels
-# are close too, so the sim keeps them close, as on site.
-WHITE_TOWEL, PINK_TOWEL = (0.947, 0.745, 0.468), (0.913, 0.624, 0.386)
+# Towel colours (linear, for the shader). History: the first values were the photos' sRGB numbers used as linear
+# (both towels rendered near-grey and alike); then the photos' colours linearised -- but the photos were taken in
+# warm light, and the white towel rendered tan, like cardboard (r10 d4c1). Now: white = ivory, a little warmer and
+# brighter than the light grey table; pink = clearly peach-pink, the hue difference between the two photos kept.
+WHITE_TOWEL, PINK_TOWEL = (0.82, 0.80, 0.72), (0.86, 0.52, 0.42)
 
 
 def towel(name, fold=0.0, color=WHITE_TOWEL):

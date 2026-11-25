@@ -11,6 +11,7 @@ Never sends anything to the policy: the agent only sees camera images.
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 
@@ -252,6 +253,43 @@ def _zfold3(s_, a, b):
     return pos, layer
 
 
+DROP_LIFT, DROP_UP, DROP_HOLD = 0.27, 40, 25          # m, steps lifting, steps holding (30 steps = 1 s)
+
+
+def _towel_drop(k: str, towel) -> None:
+    """A really crumpled start (the team, 2026-11-25: "is the towel's crumpled state simulated?"): the flat towel is
+    pinched at its centre, lifted 27 cm (its corners just clear the table) while drifting a few cm, held, and let go;
+    it falls into an irregular heap, as a towel dropped on a table. The FEM rest shape stays flat, so it can be spread
+    again. Runs over the first ~2 s; the pinch is a kinematic hold of the ~9 centre nodes, nothing else is touched."""
+    import torch
+    st = ASSIST.setdefault("drop", {}).get(k)
+    p = towel.data.nodal_pos_w
+    pos = (p.torch if hasattr(p, "torch") else p)[0].clone()
+    if st is None:
+        c = pos.mean(dim=0)
+        idx = torch.nonzero(torch.linalg.norm(pos[:, :2] - c[:2], dim=1) < 0.025).flatten()
+        st = ASSIST["drop"][k] = {"t": 0, "idx": idx, "p0": pos[idx].clone()}
+        print(f"[shida_case] towel_start_shape {k}: pinch {len(idx)} centre nodes and drop", flush=True)
+    st["t"] += 1
+    t = st["t"]
+    if t > DROP_UP + DROP_HOLD:                          # let go: the towel falls into a heap
+        ASSIST["shaped"].add(k)
+        print(f"[shida_case] towel_start_shape {k}: released", flush=True)
+        return
+    f = min(1.0, t / DROP_UP)
+    tgt = st["p0"].clone()
+    tgt[:, 2] += DROP_LIFT * f
+    tgt[:, 0] += 0.03 * f                              # a little drift and twist so the heap is not symmetric
+    tgt[:, 1] += 0.02 * math.sin(3.0 * f)
+    pos[st["idx"]] = tgt
+    vel = towel.data.nodal_vel_w
+    vel = (vel.torch if hasattr(vel, "torch") else vel)[0].clone()
+    vel[st["idx"]] = 0.0
+    ids = torch.tensor([0], dtype=torch.int32, device=pos.device)
+    towel.write_nodal_pos_to_sim_index(pos[None].contiguous(), env_ids=ids)
+    towel.write_nodal_velocity_to_sim_index(vel[None].contiguous(), env_ids=ids)
+
+
 def towel_start_shape(towels: dict) -> None:
     """Two-towel D5 cases: a towel whose case entry has "shape": "zfold" starts "crumpled", laid out at the first step
     as a Z-fold in three along BOTH sides (y: 0.14 / 0.14 / 0.12 m, x: 0.10 / 0.10 / 0.10 m; nine layers 5 mm apart):
@@ -260,6 +298,9 @@ def towel_start_shape(towels: dict) -> None:
     end 10-12 cm apart, never in pairs, so the start never counts as folded."""
     import torch
     for k, towel in towels.items():
+        if (CASE["objects"][k] or {}).get("shape") == "drop" and k not in ASSIST["shaped"]:
+            _towel_drop(k, towel)
+            continue
         if (CASE["objects"][k] or {}).get("shape") != "zfold" or k in ASSIST["shaped"]:
             continue
         p = towel.data.nodal_pos_w

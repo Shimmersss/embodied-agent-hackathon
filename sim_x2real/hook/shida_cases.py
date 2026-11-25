@@ -333,8 +333,8 @@ CASES["d5c3"] = {      # not flat at the start: one corner folded back (the D4 c
 # ------------------------------------------------------------------------------------------------ D5 two towels
 # The team's D5 (submission/demos_submission.md): a white and a pink towel (photos/towel_white.jpg, towel_pink.jpg),
 # both crumpled, a brown box and a colour card (top to bottom = the order the towels are handled). Each towel: spread
-# flat, fold in half twice, into the box. Both 0.30 x 0.40 m (the organiser's size advice). "Crumpled" = a Z-fold pile
-# laid out at the first step (shida_case_runtime.towel_start_shape). The card as the team printed it: two halves that
+# flat, fold in half twice, into the box. Both 0.30 x 0.40 m (the organiser's size advice). "Crumpled" = pinched at
+# the centre, lifted and dropped at the start (shida_case_runtime._towel_drop): an irregular heap. The card as the team printed it: two halves that
 # fill the sheet, the white one with a thin black frame (added 2026-11-25 after the white bar could not be read).
 # The A-board case table for D5 is not in our docs: these are our own cases.
 D5_INSTR = ("Following the colour card from top to bottom, take the towels one at a time: spread the towel flat, fold "
@@ -344,9 +344,9 @@ D5_INSTR = ("Following the colour card from top to bottom, take the towels one a
 def d5_two(card, white, pink):
     return {"box": D4_BOX,
             "card": obj(f"shida_card_o{card}", 0.66, 0.24, name="card"),    # 10 x 14.4 cm, beside the box
-            "towel": dict(obj("shida_towel", white[0], white[1], 0.0, z=TZ + 0.05, name="card"), shape="zfold"),
+            "towel": dict(obj("shida_towel", white[0], white[1], 0.0, z=TZ + 0.05, name="card"), shape="drop"),
             # spawned flat, 4 cm above the white one (their flat outlines overlap); both are laid out as piles at step 1
-            "towel2": dict(obj("shida_towel_pink", pink[0], pink[1], 0.0, z=TZ + 0.09, name="card"), shape="zfold")}
+            "towel2": dict(obj("shida_towel_pink", pink[0], pink[1], 0.0, z=TZ + 0.09, name="card"), shape="drop")}
 
 
 def d5_two_rubric(first, second):

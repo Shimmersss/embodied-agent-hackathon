@@ -5,7 +5,7 @@
 cd /home/chase/LZX
 C=$1; shift
 for P in "$@"; do
-  export SHIDA_SLOTS=c
+  export SHIDA_SLOTS=${PROBE_SLOTS:-c}
   source shida/agent/slot.sh
   D=/home/chase/LZX/shida/state/probe/${C}_p${P}${PROBE_TAG}
   rm -rf $D; mkdir -p $D
