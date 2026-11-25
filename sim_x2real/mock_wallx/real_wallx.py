@@ -190,11 +190,27 @@ def go_home(state, lift, head):
     return out
 
 
+PROBE_DIR = os.environ.get("WALLX_PROBE_DIR", "")      # view probe: save the camera images, hold still, no API call
+PROBE = {"n": 0}
+
+
 def handle(req):
     state = req.get("state") or {}
     lift = float(np.asarray(state.get("lift", [0.379]), float).reshape(-1)[0])
     head = np.asarray(state.get("head_pos", [0.0, 0.45]), float).reshape(-1)[:2]
     inst = (req.get("instruction") or "").strip()
+    if PROBE_DIR:
+        # 2026-11-25: compare the sim's head view at the home pose with the organiser's real first-person video
+        PROBE["n"] += 1
+        os.makedirs(PROBE_DIR, exist_ok=True)
+        for k, v in (req.get("views") or {}).items():          # the gateway already sends JPEG (bytes or Base64)
+            s_ = str(v) if not isinstance(v, (bytes, bytearray)) else None
+            data = bytes(v) if s_ is None else base64.b64decode(s_.split(",", 1)[-1])
+            with open(os.path.join(PROBE_DIR, f"{PROBE['n']:02d}_{k}.jpg"), "wb") as fh:
+                fh.write(data)
+        log(event="probe", n=PROBE["n"], head=head.tolist(), lift=lift,
+            ee={f: np.asarray(state.get(f, [0] * 7), float).round(4).tolist() for f in ("follow1_pos", "follow2_pos")})
+        return hold(state, lift, head)
     if SESSION["complete"]:                      # the onsite agent ended the session: hold until the sim stops
         return hold(state, lift, head)
     if not inst or inst == "conformance check":

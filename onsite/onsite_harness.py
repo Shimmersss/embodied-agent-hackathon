@@ -22,6 +22,7 @@ then set model_address = ws://<laptop IP>:8001 in WebUI ("编辑模型配置").
 from __future__ import annotations
 
 import argparse
+import base64
 import asyncio
 import concurrent.futures
 import json
@@ -183,16 +184,51 @@ class OnsiteAgent:
             pass
 
 
+CALIB_N = int(os.environ.get("ONSITE_CALIB_N", "6"))
+
+
+def calib_dump(run_dir: Path, session: str, index: int, observation: dict, response_frame: bytes | None = None):
+    """First requests of every session: the real robot's state (arm poses, head, lift, ...) and the three camera
+    images, plus WALLX's first action rows. 2026-11-25: the sim's head pitch, home arm pose and table geometry were
+    our guesses; with these files the sim is calibrated to the real robot. Never contains keys (state + images only)."""
+    if index >= CALIB_N:
+        return
+    try:
+        d = run_dir / "calib" / session
+        d.mkdir(parents=True, exist_ok=True)
+        obs = observation.get("observation") or {}
+        for name, img in (obs.get("images") or {}).items():
+            raw = img.split(",", 1)[-1] if isinstance(img, str) else img
+            data = base64.b64decode(raw) if isinstance(raw, str) else bytes(raw)
+            (d / f"{index:02d}_{name}.jpg").write_bytes(data)
+        meta = {k: v for k, v in observation.items() if k not in ("observation",)}
+        meta["state"] = obs.get("state")
+        meta["extra_state"] = obs.get("extra_state")
+        meta["other_observation_keys"] = sorted(k for k in obs if k not in ("images", "state"))
+        if response_frame is not None:
+            resp = official.unpack(response_frame)
+            acts = (resp or {}).get("actions") or {}
+            meta["response_first_rows"] = {arm: {k: (np.asarray(v).tolist()[:2] if v is not None else None)
+                                                 for k, v in (blk or {}).items()} if isinstance(blk, dict)
+                                           else np.asarray(blk).tolist()[:2] for arm, blk in acts.items()}
+            meta["response_keys"] = sorted(resp.keys()) if isinstance(resp, dict) else None
+        (d / f"{index:02d}_state.json").write_text(json.dumps(meta, default=lambda o: np.asarray(o).tolist(), indent=1))
+    except Exception as exc:                      # never break the relay
+        print(json.dumps({"event": "calib_dump_error", "error": repr(exc)[:200]}), flush=True)
+
+
 class OnsiteHarness(official.Harness):
     """The organiser's relay loop with our agent; replies are still forwarded byte-exact."""
 
-    def __init__(self, upstream_url, headers=None, agent_factory=None, timeout=60):
+    def __init__(self, upstream_url, headers=None, agent_factory=None, timeout=60, run_dir: Path | None = None):
         super().__init__(upstream_url, headers, agent=None, agent_every=1, timeout=timeout)
         self.agent_factory = agent_factory
+        self.run_dir = run_dir
 
     async def handle(self, downstream):
         agent = self.agent_factory() if self.agent_factory else None    # fresh state per WebUI session
         index = 0
+        session = time.strftime("%H%M%S")
         try:
             async with connect(self.upstream_url, additional_headers=self.headers, proxy=None, ping_interval=None,
                                compression=None, open_timeout=10, close_timeout=2,
@@ -205,6 +241,7 @@ class OnsiteHarness(official.Harness):
                     started = time.monotonic()
                     observation = official.unpack(frame)
                     official.validate_request(observation)
+                    raw_obs = observation if index < CALIB_N else None
                     goal = official.instruction_text(observation.get("instruction"))
                     instruction = goal
                     if agent is not None:
@@ -219,6 +256,8 @@ class OnsiteHarness(official.Harness):
                     await asyncio.wait_for(upstream.send(frame), self.timeout)
                     response = await asyncio.wait_for(upstream.recv(), self.timeout)
                     await asyncio.wait_for(downstream.send(response), self.timeout)
+                    if raw_obs is not None and self.run_dir is not None:
+                        calib_dump(self.run_dir, session, index, raw_obs, response)
                     if agent is not None:
                         agent.observe_reply(response)
                     print(json.dumps({"event": "chunk", "index": index, "instruction": instruction,
@@ -249,7 +288,7 @@ async def main():
         setup_env(args.variant, Path(args.run_dir))
         import agent_proxy
         factory = lambda: OnsiteAgent(agent_proxy, fast_wait=args.fast_wait)  # noqa: E731
-    relay = OnsiteHarness(official.WALLX_URL, headers, agent_factory=factory)
+    relay = OnsiteHarness(official.WALLX_URL, headers, agent_factory=factory, run_dir=Path(args.run_dir))
     async with serve(relay.handle, args.host, args.port, ping_interval=None, compression=None,
                      max_size=official.MAX_FRAME_BYTES):
         print(f"Onsite harness listening at ws://{args.host}:{args.port} "

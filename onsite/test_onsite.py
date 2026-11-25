@@ -58,12 +58,12 @@ def reply(moving=True):
 
 
 class OnsiteTests(unittest.IsolatedAsyncioTestCase):
-    async def _relay(self, backend, n_requests, goal=None, fast_wait=0.3):
+    async def _relay(self, backend, n_requests, goal=None, fast_wait=0.3, run_dir=None):
         received, got, closed = [], [], None
         async with serve(backend(received), "127.0.0.1", 0) as upstream:
             uri = f"ws://127.0.0.1:{upstream.sockets[0].getsockname()[1]}"
             relay = oh.OnsiteHarness(uri, {"Authorization": "Bearer test"},
-                                     agent_factory=lambda: oh.OnsiteAgent(agent_proxy, fast_wait=fast_wait))
+                                     agent_factory=lambda: oh.OnsiteAgent(agent_proxy, fast_wait=fast_wait), run_dir=run_dir)
             async with serve(relay.handle, "127.0.0.1", 0) as server:
                 async with connect(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}") as client:
                     await client.recv()
@@ -95,6 +95,29 @@ class OnsiteTests(unittest.IsolatedAsyncioTestCase):
         for x in received:                                                     # only the instruction is changed
             self.assertEqual(x["observation"], observation()["observation"])
             self.assertEqual(x["control_context"], observation()["control_context"])
+
+    async def test_calibration_dump_keeps_real_state_and_images(self):
+        import json
+        from pathlib import Path
+
+        def backend(received):
+            async def run(ws):
+                await ws.send(pack({"model": "mock"}))
+                async for frame in ws:
+                    received.append(unpack(frame))
+                    await ws.send(reply())
+            return run
+        run_dir = Path(tempfile.mkdtemp())
+        await self._relay(backend, 8, run_dir=run_dir)
+        sess = list((run_dir / "calib").iterdir())
+        self.assertEqual(len(sess), 1)
+        files = sorted(p.name for p in sess[0].iterdir())
+        self.assertIn("00_front.jpg", files)
+        self.assertEqual(len([f for f in files if f.endswith("_state.json")]), oh.CALIB_N)   # only the first N
+        meta = json.loads((sess[0] / "00_state.json").read_text())
+        self.assertEqual(meta["state"]["left_ee"]["position"], [0.30, 0.27, 0.18])
+        self.assertIn("left_ee", meta["response_first_rows"])
+        self.assertEqual((sess[0] / "00_front.jpg").read_bytes(), b"image")
 
     async def test_complete_closes_session_for_webui(self):
         def backend(received):
