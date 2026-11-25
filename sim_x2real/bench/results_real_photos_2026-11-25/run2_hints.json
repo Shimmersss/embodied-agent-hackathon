@@ -1,0 +1,422 @@
+{
+ "summary": {
+  "A": "8/8",
+  "B": "2/2",
+  "C": "12/12",
+  "llm_calls": 48
+ },
+ "A": [
+  {
+   "photo": "tape_red.jpg",
+   "truth": "red",
+   "llm_words": [
+    "red"
+   ],
+   "agent_colours": [
+    "red"
+   ],
+   "ok": true
+  },
+  {
+   "photo": "tape_black.jpg",
+   "truth": "black",
+   "llm_words": [
+    "black"
+   ],
+   "agent_colours": [
+    "black"
+   ],
+   "ok": true
+  },
+  {
+   "photo": "tape_dirty_yellow.jpg",
+   "truth": "yellow",
+   "llm_words": [
+    "yellow"
+   ],
+   "agent_colours": [
+    "yellow"
+   ],
+   "ok": true
+  },
+  {
+   "photo": "tape_purple.jpg",
+   "truth": "purple",
+   "llm_words": [
+    "purple"
+   ],
+   "agent_colours": [
+    "purple"
+   ],
+   "ok": true
+  },
+  {
+   "photo": "cube_red.png",
+   "truth": "red",
+   "llm_words": [
+    "red"
+   ],
+   "agent_colours": [
+    "red"
+   ],
+   "ok": true
+  },
+  {
+   "photo": "cube_yellow.png",
+   "truth": "yellow",
+   "llm_words": [
+    "yellow"
+   ],
+   "agent_colours": [
+    "yellow"
+   ],
+   "ok": true
+  },
+  {
+   "photo": "cube_green.png",
+   "truth": "green",
+   "llm_words": [
+    "green"
+   ],
+   "agent_colours": [
+    "green"
+   ],
+   "ok": true
+  },
+  {
+   "photo": "cube_blue.png",
+   "truth": "blue",
+   "llm_words": [
+    "blue"
+   ],
+   "agent_colours": [
+    "blue"
+   ],
+   "ok": true
+  }
+ ],
+ "B": [
+  {
+   "demo": "d1",
+   "llm_words": [
+    "red",
+    "black",
+    "yellow",
+    "purple"
+   ],
+   "agent_colours": [
+    "red",
+    "black",
+    "yellow",
+    "purple"
+   ],
+   "ok": true
+  },
+  {
+   "demo": "d3",
+   "llm_words": [
+    "red",
+    "yellow",
+    "green",
+    "blue"
+   ],
+   "agent_colours": [
+    "red",
+    "yellow",
+    "green",
+    "blue"
+   ],
+   "ok": true
+  }
+ ],
+ "C": [
+  {
+   "demo": "d1",
+   "truth": [
+    "yellow",
+    "black",
+    "red",
+    "purple"
+   ],
+   "bars": [
+    "earthy golden yellow / ochre",
+    "black",
+    "bright red",
+    "medium violet / purple"
+   ],
+   "agent_order": [
+    "yellow",
+    "black",
+    "red",
+    "purple"
+   ],
+   "found": true,
+   "ok": true,
+   "s": 8.5
+  },
+  {
+   "demo": "d1",
+   "truth": [
+    "red",
+    "black",
+    "yellow",
+    "purple"
+   ],
+   "bars": [
+    "red",
+    "black",
+    "ochre / mustard yellow",
+    "purple"
+   ],
+   "agent_order": [
+    "red",
+    "black",
+    "yellow",
+    "purple"
+   ],
+   "found": true,
+   "ok": true,
+   "s": 8.6
+  },
+  {
+   "demo": "d1",
+   "truth": [
+    "yellow",
+    "purple",
+    "black",
+    "red"
+   ],
+   "bars": [
+    "earth yellow / ochre",
+    "purple",
+    "black",
+    "red"
+   ],
+   "agent_order": [
+    "yellow",
+    "purple",
+    "black",
+    "red"
+   ],
+   "found": true,
+   "ok": true,
+   "s": 9.2
+  },
+  {
+   "demo": "d1",
+   "truth": [
+    "black",
+    "red",
+    "purple",
+    "yellow"
+   ],
+   "bars": [
+    "black",
+    "bright red",
+    "purple",
+    "earth yellow / ochre"
+   ],
+   "agent_order": [
+    "black",
+    "red",
+    "purple",
+    "yellow"
+   ],
+   "found": true,
+   "ok": true,
+   "s": 7.5
+  },
+  {
+   "demo": "d1",
+   "truth": [
+    "black",
+    "red",
+    "yellow",
+    "purple"
+   ],
+   "bars": [
+    "black",
+    "bright red",
+    "earth yellow / ochre (mustard-gold)",
+    "medium purple / violet"
+   ],
+   "agent_order": [
+    "black",
+    "red",
+    "yellow",
+    "purple"
+   ],
+   "found": true,
+   "ok": true,
+   "s": 8.2
+  },
+  {
+   "demo": "d1",
+   "truth": [
+    "black",
+    "purple",
+    "yellow",
+    "red"
+   ],
+   "bars": [
+    "black",
+    "purple",
+    "earth yellow / ochre",
+    "red"
+   ],
+   "agent_order": [
+    "black",
+    "purple",
+    "yellow",
+    "red"
+   ],
+   "found": true,
+   "ok": true,
+   "s": 11.6
+  },
+  {
+   "demo": "d3",
+   "truth": [
+    "green",
+    "blue",
+    "red",
+    "yellow"
+   ],
+   "bars": [
+    "bright green",
+    "cyan / light blue",
+    "bright red",
+    "bright yellow"
+   ],
+   "agent_order": [
+    "green",
+    "blue",
+    "red",
+    "yellow"
+   ],
+   "found": true,
+   "ok": true,
+   "s": 8.0
+  },
+  {
+   "demo": "d3",
+   "truth": [
+    "red",
+    "yellow",
+    "blue",
+    "green"
+   ],
+   "bars": [
+    "bright red",
+    "bright yellow",
+    "bright light blue",
+    "bright green"
+   ],
+   "agent_order": [
+    "red",
+    "yellow",
+    "blue",
+    "green"
+   ],
+   "found": true,
+   "ok": true,
+   "s": 14.5
+  },
+  {
+   "demo": "d3",
+   "truth": [
+    "blue",
+    "green",
+    "red",
+    "yellow"
+   ],
+   "bars": [
+    "bright cyan / light blue",
+    "bright green",
+    "bright red",
+    "bright yellow"
+   ],
+   "agent_order": [
+    "blue",
+    "green",
+    "red",
+    "yellow"
+   ],
+   "found": true,
+   "ok": true,
+   "s": 10.7
+  },
+  {
+   "demo": "d3",
+   "truth": [
+    "green",
+    "yellow",
+    "red",
+    "blue"
+   ],
+   "bars": [
+    "green",
+    "bright yellow",
+    "red",
+    "light blue"
+   ],
+   "agent_order": [
+    "green",
+    "yellow",
+    "red",
+    "blue"
+   ],
+   "found": true,
+   "ok": true,
+   "s": 11.8
+  },
+  {
+   "demo": "d3",
+   "truth": [
+    "yellow",
+    "red",
+    "green",
+    "blue"
+   ],
+   "bars": [
+    "bright yellow",
+    "bright red",
+    "bright green",
+    "light blue"
+   ],
+   "agent_order": [
+    "yellow",
+    "red",
+    "green",
+    "blue"
+   ],
+   "found": true,
+   "ok": true,
+   "s": 14.5
+  },
+  {
+   "demo": "d3",
+   "truth": [
+    "green",
+    "red",
+    "yellow",
+    "blue"
+   ],
+   "bars": [
+    "bright green",
+    "bright red",
+    "bright yellow",
+    "bright light blue / cyan"
+   ],
+   "agent_order": [
+    "green",
+    "red",
+    "yellow",
+    "blue"
+   ],
+   "found": true,
+   "ok": true,
+   "s": 14.5
+  }
+ ]
+}

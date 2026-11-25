@@ -249,6 +249,10 @@ def handle(req):
         summary[arm] = {"state": np.round(s, 3).tolist(), "first": np.round(chunk[0], 3).tolist(),
                         "last": np.round(chunk[-1], 3).tolist(),
                         "travel_cm": round(float(np.linalg.norm(chunk[-1, :3] - s[:3])) * 100, 1)}
+    if os.environ.get("WALLX_LOG_IMGHASH"):     # speed test: detect stale camera frames (same bytes twice)
+        import hashlib
+        summary["img"] = {k: hashlib.md5(str(v).encode() if isinstance(v, str) else v).hexdigest()[:8]
+                          for k, v in payload["observation"]["images"].items()}
     log(event="chunk", instruction=inst, ms=ms, rtc=rtc, rtc_info=resp.get("rtc"), valid_rows=resp.get("valid_rows"),
         warnings=resp.get("input_warnings") or None, grip_check=resp.get("grip_check"), **summary)
     return out
