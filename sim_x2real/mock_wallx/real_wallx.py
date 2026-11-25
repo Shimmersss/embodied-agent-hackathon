@@ -45,9 +45,11 @@ LIFT_X, LIFT_Z0 = -0.0389, 0.3585          # lift_link in base frame = (LIFT_X, 
 FRAME = os.environ.get("WALLX_FRAME", "lift")
 HOME_INST = "Return both arms to the home position."
 HOME_VMAX, HOME_WMAX, DT = 0.20, 1.2, 1.0 / 30.0
-# Head and lift are commanded to the same fixed pose the mock uses: head pitched down 0.45 rad so the head
-# camera sees the table (it starts level and would show only the far wall), lift at 0.379 m.
-HEAD_CMD = np.array([0.0, float(os.environ.get("SHIDA_HEAD_PITCH", "0.45"))])
+# Head and lift are commanded to a fixed pose, lift at 0.379 m. Head pitch 0.45 -> 0.24 rad (2026-11-25): the
+# organiser's "head to zero" command is pitch 0.24 ("better not move the head"), and the sim head view at 0.24
+# matches the organiser's first-person video (far table edge ~12 % from the top, curtain above, near edge out of
+# view); at 0.45 the far edge was out of view and the grippers filled half the image.
+HEAD_CMD = np.array([0.0, float(os.environ.get("SHIDA_HEAD_PITCH", "0.24"))])
 LIFT_CMD = float(os.environ.get("SHIDA_LIFT", "0.379"))
 # Rows the sim executes per chunk (policy execute_horizon). Below 32 the bridge uses training-time RTC: the next
 # request carries the previous chunk (row 0 + the rows not executed yet) so the new chunk continues it smoothly.

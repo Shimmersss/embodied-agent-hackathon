@@ -32,7 +32,7 @@ STATE_FILE = os.environ.get("SHIDA_STATE_FILE", "/home/chase/LZX/shida/state/wor
 LOG_FILE = os.environ.get("SHIDA_MOCK_LOG", "/home/chase/LZX/shida/state/mock_log.jsonl")
 MOCK_STATUS = os.environ.get("SHIDA_MOCK_STATUS", "/home/chase/LZX/shida/state/mock_status")
 LIFT = 0.379
-HEAD = np.array([0.0, float(os.environ.get("SHIDA_HEAD_PITCH", "0.45"))])  # yaw, pitch (rad); +pitch looks down in this model
+HEAD = np.array([0.0, float(os.environ.get("SHIDA_HEAD_PITCH", "0.24"))])  # yaw, pitch (rad); +pitch looks down in this model
 TCP = np.array([float(os.environ.get("SHIDA_TCP_X", "0.20")), 0.0, -0.011])    # grasp centre in gripper_base_link frame
 VMAX, WMAX = 0.30, 1.6                 # m/s, rad/s command speed limits
 DOWN = R.from_euler("y", 90, degrees=True)

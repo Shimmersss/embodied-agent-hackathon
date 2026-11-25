@@ -20,7 +20,8 @@ COL = {
     "cube_green": (0.55, 0.92, 0.10), "cube_blue": (0.35, 0.60, 0.95),
     "plate_blue": (0.35, 0.72, 0.88), "plate_red": (0.92, 0.10, 0.18),
     "plate_yellow": (0.98, 0.84, 0.05), "plate_pink": (0.98, 0.70, 0.72),
-    "box": (0.70, 0.55, 0.38), "table": (0.24, 0.40, 0.22), "leg": (0.5, 0.5, 0.5),
+    "box": (0.70, 0.55, 0.38), "table": (0.40, 0.42, 0.43),   # light grey-white cloth of the organiser's first-person video (was green)
+    "leg": (0.5, 0.5, 0.5),
     "paper": (0.97, 0.97, 0.95), "core": (0.95, 0.94, 0.92),
     "tape_orange": (0.98, 0.45, 0.05), "cube_orange": (0.98, 0.50, 0.08), "table_dark": (0.17, 0.17, 0.18),
 }
