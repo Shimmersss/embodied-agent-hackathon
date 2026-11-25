@@ -72,7 +72,7 @@ objects:
       bounds: {{x: [-0.425, 0.425], y: [-0.7, 0.7]}}
   nodes:
 {nodes}""")
-    first_obj = next((k for k in c["objects"] if k not in ("card", "towel")), "towel")
+    first_obj = next((k for k in c["objects"] if k not in ("card", "towel", "towel2")), "towel")
     (ROOT / "shida" / f"case_{cid}_goal.yaml").write_text(f"""direct_task_generator:
   definition:
     task_type: shida_{cid}_goal
@@ -118,7 +118,7 @@ graph_task_generator:
 
 def write_suite(cid, c, sfx, policy):
     instr = c["instr"].replace('"', "'")
-    gpu = "towel" in c["objects"]          # FEM towel needs GPU PhysX (D4, D5)
+    gpu = "towel" in c["objects"] or "towel2" in c["objects"]     # FEM towel needs GPU PhysX (D4, D5)
     hdr = HDR.replace("include: runtime/solver/physx_cpu_async.yaml", "include: shida/physx_gpu.yaml") if gpu else HDR
     (ROOT / f"shida_{cid}{sfx}_suite.yaml").write_text(hdr + f"""robot_orders:
 - robot_generator:

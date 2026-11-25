@@ -330,6 +330,43 @@ CASES["d5c3"] = {      # not flat at the start: one corner folded back (the D4 c
                (3, "towel_folded_in_box", None)],
 }
 
+# ------------------------------------------------------------------------------------------------ D5 two towels
+# The team's D5 (submission/demos_submission.md): a white and a pink towel (photos/towel_white.jpg, towel_pink.jpg),
+# both crumpled, a brown box and a colour card (top to bottom = the order the towels are handled). Each towel: spread
+# flat, fold in half twice, into the box. Both 0.30 x 0.40 m (the organiser's size advice). "Crumpled" = a Z-fold pile
+# laid out at the first step (shida_case_runtime.towel_start_shape). The card is printed like the real one: the white
+# bar is white on white paper. The A-board case table for D5 is not in our docs: these are our own cases.
+D5_INSTR = ("Following the colour card from top to bottom, take the towels one at a time: spread the towel flat, fold "
+            "it in half twice, then put it into the brown box.")
+
+
+def d5_two(card, white, pink):
+    return {"box": D4_BOX,
+            "card": obj(f"shida_card_o{card}", 0.65, 0.22, name="card"),
+            "towel": dict(obj("shida_towel", white[0], white[1], 0.0, z=TZ + 0.05, name="card"), shape="zfold"),
+            # spawned flat, 4 cm above the white one (their flat outlines overlap); both are laid out as piles at step 1
+            "towel2": dict(obj("shida_towel_pink", pink[0], pink[1], 0.0, z=TZ + 0.09, name="card"), shape="zfold")}
+
+
+def d5_two_rubric(first, second):
+    r = []
+    for k in (first, second):
+        r += [(1, "towel_spread", k), (1, "towel_fold1", k), (1.5, "towel_fold2", k), (1.5, "towel_folded_in_box", k)]
+    return r
+
+
+CASES["d5t1"] = {      # order white, pink; the white towel lies in the middle, the pink one to the right
+    "instr": D5_INSTR,
+    "objects": d5_two("WN", white=(0.46, 0.0), pink=(0.46, -0.26)),
+    "rubric": d5_two_rubric("towel", "towel2"),
+}
+CASES["d5t2"] = {      # order pink, white: the first towel is the one at the side
+    "instr": D5_INSTR,
+    "objects": d5_two("NW", white=(0.46, 0.0), pink=(0.46, -0.26)),
+    "rubric": d5_two_rubric("towel2", "towel"),
+}
+
+
 # ------------------------------------------------------------------------------------------------ B-board-like variants
 # Held-out test cases for D1 / D3 (2026-11-24). The B board tests the same thing per case number as the A board, but
 # "positions, colours, counts and point splits differ" (rules). So each variant keeps its case type (3 order by card,

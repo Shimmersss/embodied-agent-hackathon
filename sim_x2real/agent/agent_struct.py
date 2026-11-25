@@ -52,7 +52,8 @@ HINTS = {
            "clearly not red."),
     "d2": "battery = the small cylinder; drink bottle; playing-card box = the small flat box; tissue pack; marker pen.",
     "d4": "towel = the large cloth; battery; tissue pack; playing-card box; red tape roll; hand towel = a small folded towel.",
-    "d5": "towel = the cloth to fold.",
+    "d5": ("towel = the cloth to fold. white towel = the off-white / cream cloth; pink towel = the peach / light "
+           "salmon-pink cloth. On the colour card the white bar is white on white paper, so it looks like blank paper."),
 }
 
 DEMOS = {
@@ -184,21 +185,46 @@ def item_steps(demo: str, move: list, box_side: str | None, task: str = "") -> l
     return steps
 
 
-def d5_steps(task: str) -> list:
+def d5_steps(task: str, order: list | None = None) -> list:
+    """Single towel (order None): the steps of the task text. Two towels (the team's D5): for each towel in the card's
+    order, spread -> fold -> fold again -> into the box, every command and question naming the towel's colour."""
     low = task.lower()
     steps = []
-    if "spread" in low or "flat" in low or "unfold" in low:
-        steps.append({"c": "spread", "kind": "towel", "cmds": ["spread the towel flat on the table", "unfold the towel and lay it flat"],
-                      "q": "Is the towel lying flat and fully spread out on the table (no corner folded over)?"})
-    steps.append({"c": "fold1", "kind": "towel", "cmds": ["fold the towel in half", "fold the towel in half once"],
-                  "q": "Is the towel folded in half (two layers, about half its flat size), lying on the table or in the box?"})
-    steps.append({"c": "fold2", "kind": "towel", "cmds": ["fold the towel in half again", "fold the folded towel in half once more"],
-                  "q": "Is the towel folded in half twice (about a quarter of its flat size), lying on the table or in the box?"})
-    if "box" in low:
-        steps.append({"c": "box", "kind": "towel", "cmds": ["put the folded towel into the brown box",
-                                                            "pick up the folded towel and put it in the brown box"],
-                      "q": "Is the folded towel inside the brown box (released, not held)?"})
+    for col in (order or [None]):
+        t = f"{col} towel" if col else "towel"
+        tag = f"{col} " if col else ""
+        if col or "spread" in low or "flat" in low or "unfold" in low:
+            steps.append({"c": tag + "spread", "kind": "towel", "towel": col,
+                          "cmds": [f"spread the {t} flat on the table", f"unfold the {t} and lay it flat"],
+                          "q": f"Is the {t} lying flat and fully spread out on the table (no corner folded over)?",
+                          "keep_q": f"Is the {t} still spread out or neatly folded (not crumpled up again)?"})
+        steps.append({"c": tag + "fold1", "kind": "towel", "towel": col,
+                      "cmds": [f"fold the {t} in half", f"fold the {t} in half once"],
+                      "q": f"Is the {t} folded in half (two layers, about half its flat size), lying on the table or in the box?",
+                      "keep_q": f"Is the {t} still folded at least in half (on the table or in the box), not opened out again?"})
+        steps.append({"c": tag + "fold2", "kind": "towel", "towel": col,
+                      "cmds": [f"fold the {t} in half again", f"fold the folded {t} in half once more"],
+                      "q": f"Is the {t} folded in half twice (about a quarter of its flat size), lying on the table or in the box?",
+                      "keep_q": f"Is the {t} still folded in quarters (on the table or in the box), not opened out again?"})
+        if col or "box" in low:
+            steps.append({"c": tag + "box", "kind": "towel", "towel": col,
+                          "cmds": [f"put the folded {t} into the brown box", f"pick up the folded {t} and put it in the brown box"],
+                          "q": f"Is the folded {t} inside the brown box (released, not held)?",
+                          "keep_q": (f"Is the {t} still in the brown box (it may be under the other towel), not lying "
+                                     f"on the table or the floor?")})
     return steps
+
+
+D5_COLOURS = (("white", ("white", "cream", "ivory", "off-white", "beige", "blank")),
+              ("pink", ("pink", "peach", "salmon", "rose", "light red", "coral")))
+
+
+def d5_colour(word: str) -> str | None:
+    w = str(word).lower()
+    for c, keys in D5_COLOURS:
+        if any(k in w for k in keys):
+            return c
+    return None
 
 
 def demo_of(task: str) -> str | None:
@@ -271,6 +297,13 @@ class StructAgent(SuperAgent):
             tpl = d["place0"] if self.k == 0 else d["place"]
             return tpl[it["alt"] % len(tpl)].format(c=self.w(it["c"]), p=self.w(self._below(self.k)))
         return d["place"][it["alt"] % len(d["place"])].format(c=self.w(it["c"]))
+
+    def _superseded(self, i: int) -> bool:
+        """D5: a towel's spread / fold step stops being true once its next step is done (a folded towel is not
+        spread flat); only the towel's most advanced finished step is re-checked."""
+        it = self.items[i]
+        return self.demo == "d5" and any(x["status"] == "done" and x.get("towel") == it.get("towel")
+                                         for x in self.items[i + 1:])
 
     def _keep_question(self, i: int) -> str:
         """Re-check of a finished step: its own keep question if it has one, else the done question."""
@@ -357,7 +390,8 @@ class StructAgent(SuperAgent):
             move = sorted(move, key=key)
             self.items = [dict(st, status="todo", tries=0, since=0, alt=0) for st in item_steps(self.demo, move, box_side, self.task or "")]
         else:
-            self.items = [dict(st, status="todo", tries=0, since=0, alt=0) for st in d5_steps(self.task)]
+            order = self.d5_order(views) if "card" in self.task.lower() else None
+            self.items = [dict(st, status="todo", tries=0, since=0, alt=0) for st in d5_steps(self.task, order)]
         moving = {x["c"] for x in self.items}
         self.exclude = [e for e in exclude if e not in moving]
         self.ordered = self.demo == "d5"            # D2 / D4 items in any order (D4: the towel step stays first)
@@ -365,6 +399,34 @@ class StructAgent(SuperAgent):
         self._save(views, "plan")
         ap.log(event="plan", variant="struct", demo=self.demo, steps=[x["cmds"][0] for x in self.items],
                exclude=self.exclude, box_side=box_side, notes=notes)
+
+    def d5_order(self, views: dict) -> list:
+        """The two towels' order from the card (white bar = white on white paper). Reader first; when it does not
+        give both colours, one direct question on the card crop / head image; last resort: the order of the photos
+        in the team's design (white, pink)."""
+        bars = []
+        if views.get("camera_front"):
+            try:
+                card = read_card(self.llm, views["camera_front"], os.path.join(ap.STATE_DIR, "frames", "card_crop.jpg"))
+            except Exception as exc:
+                card = {"found": False, "error": repr(exc)}
+            ap.log(event="card", **card)
+            bars = [c for c in (d5_colour(b) for b in (card.get("bars") or [])) if c]
+        order = list(dict.fromkeys(bars))
+        if len(order) == 1:                       # only the pink bar seen: the blank half is the white bar
+            out = self.llm.ask_json(
+                "You read colour-order cards. Reply with JSON only.",
+                [{"type": "text", "text": "The paper card on the table has two equal horizontal bars: one pink, one "
+                  "white (white on white paper, so it looks like a blank half). The top of the image is the far edge "
+                  "of the table = the top of the card. Is the pink bar the TOP half or the BOTTOM half of the card? "
+                  "Reply {\"pink\": \"top|bottom\", \"confidence\": \"high|medium|low\"}."}]
+                + self._views(views, ("camera_front",)), max_tokens=800)
+            order = ["pink", "white"] if str(out.get("pink", "")).lower().startswith("top") else ["white", "pink"]
+            ap.log(event="card_d5_fallback", answer=out, order=order)
+        if sorted(order) != ["pink", "white"]:
+            ap.log(event="card_d5_default", read=bars)
+            order = ["white", "pink"]
+        return order
 
     def check(self, views: dict, final: bool = False) -> dict:
         d = self._d()
@@ -377,16 +439,21 @@ class StructAgent(SuperAgent):
                               f"floor or out of sight)?")
             elif self.items[self.k].get("kind") == "item":
                 qs["here"] = f"Is the {self.items[self.k]['c']} still on the table top (not fallen to the floor or out of sight)?"
+            elif self.demo == "d5" and self.items[self.k].get("towel"):     # round 8 d5c1: the towel fell to the floor
+                t = f"{self.items[self.k]['towel']} towel"
+                qs["here"] = f"Is the {t} on the table top, in the brown box or held by a gripper (not on the floor)?"
             if self.demo == "d1":          # WALLX sometimes takes a roll that comes later: see _apply 3b
                 for j in range(self.k + 1, len(self.items)):
                     if self.items[j]["status"] == "todo":
                         qs[f"holds{j}"] = f"Is a gripper holding the {self.w(self.items[j]['c'])} tape roll?"
         for i, it in enumerate(self.items):
-            if it["status"] == "done":
+            if it["status"] == "done" and not self._superseded(i):
                 qs[f"keep{i}"] = self._keep_question(i)
             elif it["status"] == "lost":                 # maybe it was only hidden: watch for it coming back
-                name = it["c"] if "cmds" in it else f"{self.w(it['c'])} {d['obj']}"
-                qs[f"back{i}"] = f"Is the {name} on the table top now (visible)?"
+                name = f"{it['towel']} towel" if it.get("towel") else it["c"] if "cmds" in it else f"{self.w(it['c'])} {d['obj']}"
+                q = f"Is the {name} on the table top now (visible)?"
+                if q not in qs.values():                 # D5: one question per towel, not per step
+                    qs[f"back{i}"] = q
         for c in self.exclude:
             qs[f"held_{c}"] = d["held_q"].format(c=c) if "held_q" in d else f"Is a gripper holding a {self.w(c)} {d['obj']}?"
             qs[f"in_{c}"] = d["wrong_in_q"].format(c=self.w(c))
@@ -436,19 +503,23 @@ class StructAgent(SuperAgent):
         # 2. finished work that is gone (referee took the top cube off, a roll was pulled out): reopen it
         for i, it in enumerate(self.items):
             if it["status"] == "done" and self._streak(f"keep{i}", not a.get(f"keep{i}", True)) >= ap.CONFIRM:
-                reopen = range(i, len(self.items)) if self.demo == "d3" else [i]
+                reopen = range(i, len(self.items)) if self.demo == "d3" else \
+                    [j for j in range(i, len(self.items)) if self.items[j].get("towel") == it.get("towel")] \
+                    if self.demo == "d5" else [i]
                 for j in reopen:
                     self.items[j]["status"] = "todo"
                     self.runs.pop(f"keep{j}", None)
                 ap.log(event="reopen", item=i, colour=it["c"], reopened=[self.items[j]["c"] for j in reopen])
-                self.k = min(self.k, i) if (self.demo == "d3" or it.get("first")) else self.k
+                self.k = min(self.k, i) if (self.demo in ("d3", "d5") or it.get("first")) else self.k
                 self.history.append({"step": it["c"], "result": "disturbed"})
                 self.chunks = 0
                 break
         # 2a. a "lost" object is seen on the table again (it was only hidden): take it up again
         for i, x in enumerate(self.items):
             if x["status"] == "lost" and self._streak(f"back{i}", a.get(f"back{i}", False)) >= ap.CONFIRM:
-                x["status"], x["tries"] = "todo", 0
+                for y in self.items:
+                    if y is x or (x.get("towel") and y.get("towel") == x.get("towel") and y["status"] == "lost"):
+                        y["status"], y["tries"] = "todo", 0
                 self.runs.pop(f"back{i}", None)
                 ap.log(event="item_back", item=i, colour=x["c"])
                 self._next()
@@ -460,6 +531,9 @@ class StructAgent(SuperAgent):
         it = self.items[self.k]
         if self._streak("gone", "here" in a and not a["here"]) >= ap.CONFIRM:
             it["status"] = "lost"
+            for y in self.items:                     # D5: the towel's remaining steps go with it
+                if it.get("towel") and y.get("towel") == it.get("towel") and y["status"] == "todo":
+                    y["status"] = "lost"
             self.runs.pop("gone", None)
             ap.log(event="item_lost", item=self.k, colour=it["c"])
             self.history.append({"step": it["c"], "result": "lost"})

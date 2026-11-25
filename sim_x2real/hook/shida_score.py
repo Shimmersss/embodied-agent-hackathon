@@ -55,8 +55,9 @@ TOWEL_FLAT = (0.30, 0.40)
 FOLD_TOL = 0.03        # organiser: each fold's edges may be off by at most 30 mm
 
 
-def _towel_nodes(fr):
-    return np.asarray(fr.get("towel") or [], dtype=float).reshape(-1, 3)
+def _towel_nodes(fr, key="towel"):
+    """key: "towel" (the white / only towel) or "towel2" (the pink one in the two-towel D5 cases)."""
+    return np.asarray(fr.get(key) or [], dtype=float).reshape(-1, 3)
 
 
 def _towel_corners(n):
@@ -64,10 +65,10 @@ def _towel_corners(n):
     return n[[0, nx - 1, (ny - 1) * nx, ny * nx - 1], :]     # (i0,j0) (i15,j0) (i0,j20) (i15,j20)
 
 
-def towel_folds(fr, tol=FOLD_TOL):
+def towel_folds(fr, tol=FOLD_TOL, key="towel"):
     """0, 1 or 2 folds in half, judged from where the four corners are and with the towel lying (not held up).
     One fold: the corners meet in two pairs (either direction). Two folds: all four corners meet."""
-    n = _towel_nodes(fr)
+    n = _towel_nodes(fr, key)
     if len(n) != TOWEL_NX * TOWEL_NY or (n[:, 2] > TZ + 0.10).any():
         return 0
     c = _towel_corners(n)[:, :2]
@@ -79,9 +80,9 @@ def towel_folds(fr, tol=FOLD_TOL):
     return 0
 
 
-def towel_spread(fr, frac=0.9):
+def towel_spread(fr, frac=0.9, key="towel"):
     """Flat: all corner-to-corner distances at least frac of the flat towel's, lying on the table."""
-    n = _towel_nodes(fr)
+    n = _towel_nodes(fr, key)
     if len(n) != TOWEL_NX * TOWEL_NY or (n[:, 2] > TZ + 0.04).any():
         return False
     c = _towel_corners(n)[:, :2]
@@ -90,8 +91,8 @@ def towel_spread(fr, frac=0.9):
     return all(np.linalg.norm(c[a] - c[b]) >= frac * L for (a, b), L in want.items())
 
 
-def towel_in_box(fr, share=0.85):
-    n = _towel_nodes(fr)
+def towel_in_box(fr, share=0.85, key="towel"):
+    n = _towel_nodes(fr, key)
     if len(n) == 0 or "box" not in fr["objs"]:
         return False
     b = fr["objs"]["box"]
@@ -242,14 +243,16 @@ def score(case: dict, F: list) -> dict:
             seq = case["disturb"]["order"]
             if d is not None:
                 got = pts if all(layer_ok(F[d], c, k, seq[k - 1] if k else None) for k, c in enumerate(seq[:args[0]])) else 0
-        elif kind == "towel_fold1":
-            got = pts if towel_folds(last) >= 1 else 0
-        elif kind == "towel_fold2":
-            got = pts if towel_folds(last) >= 2 else 0
-        elif kind == "towel_spread":
-            got = pts if any(towel_spread(fr) for fr in F[SETTLE:]) else 0
-        elif kind == "towel_folded_in_box":
-            got = pts if towel_folds(last) >= 2 and towel_in_box(last) else 0
+        elif kind in ("towel_fold1", "towel_fold2", "towel_spread", "towel_folded_in_box"):
+            key = args[0] if args and isinstance(args[0], str) else "towel"
+            if kind == "towel_fold1":
+                got = pts if towel_folds(last, key=key) >= 1 else 0
+            elif kind == "towel_fold2":
+                got = pts if towel_folds(last, key=key) >= 2 else 0
+            elif kind == "towel_spread":
+                got = pts if any(towel_spread(fr, key=key) for fr in F[SETTLE:]) else 0
+            else:
+                got = pts if towel_folds(last, key=key) >= 2 and towel_in_box(last, key=key) else 0
         elif kind == "towel_two_corners":
             got = pts if any(_two_corner_lift(fr) for fr in F) else 0
         elif kind == "towel_clear":

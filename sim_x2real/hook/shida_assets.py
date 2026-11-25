@@ -54,7 +54,8 @@ _PROPS = {
     "cube_orange": ["block", "graspable"], "tape_orange": ["tape", "graspable"],
     "marker": ["graspable"], "hand_towel": ["graspable"],
     **{f"card_o{o}": ["card"] for o in ("RKEP", "PREK", "KPRE", "RYGB", "BGYR", "YRBG",
-                                        "EPRK", "PEK", "PRE", "RKE", "GBRY", "YBG", "BRGY", "RGB")},   # + B-like variants
+                                        "EPRK", "PEK", "PRE", "RKE", "GBRY", "YBG", "BRGY", "RGB",   # + B-like variants
+                                        "WN", "NW")},                                  # D5 towels: white / pink
     "cube_red": ["block", "graspable"], "cube_yellow": ["block", "graspable"],
     "cube_green": ["block", "graspable"], "cube_blue": ["block", "graspable"],
     "plate_pink": ["plate", "container"], "plate_blue": ["plate", "container"],
@@ -119,3 +120,11 @@ class ShidaTowelFolded(ShidaTowel):
     """Same towel with its near-left corner folded back over the top (A-board D4 Case 4)."""
     name = "shida_towel_folded"
     usd_path = os.path.join(ASSET_DIR, "towel_folded.usd")
+
+
+# ---------------------------------------------------------------- D5 two-towel cases (the team's D5: a white and a pink
+# towel, each crumpled, handled in the colour-card order). Colours from photos/towel_white.jpg and towel_pink.jpg.
+@register_asset
+class ShidaTowelPink(ShidaTowel):
+    name = "shida_towel_pink"
+    usd_path = os.path.join(ASSET_DIR, "towel_pink.usd")

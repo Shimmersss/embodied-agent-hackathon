@@ -60,10 +60,12 @@ def _frame(world: dict) -> dict:
     objs = {k: _r(v["pos"] + v["quat_xyzw"]) for k, v in world.get("objects", {}).items()
             if not k.startswith("table")}
     towel = world.get("deformables", {}).get("towel", {}).get("nodes")
+    towel2 = world.get("deformables", {}).get("towel2", {}).get("nodes")      # the pink towel (two-towel D5 cases)
     root = world.get("robot_root") or {}
     return {"i": len(STATE["frames"]), "step": world.get("step"), "objs": objs, "tips": tips, "gap": fingers, "home": home,
             "root": _r((root.get("pos") or [0, 0, 0]) + (root.get("quat_xyzw") or [0, 0, 0, 1])),
-            "towel": [_r(n, 3) for n in towel] if towel else None, "events": []}
+            "towel": [_r(n, 3) for n in towel] if towel else None,
+            **({"towel2": [_r(n, 3) for n in towel2]} if towel2 else {}), "events": []}
 
 
 # ------------------------------------------------------------------------------------------------ referee
@@ -208,20 +210,53 @@ def done() -> bool:
 # (it slides out as a small tent; surface deformables have no kinematic node targets). While a gripper that has
 # just closed on the towel stays closed, the towel nodes that were between its fingertips follow the fingertip
 # midpoint. The policy side is unchanged: the gripper must still be placed on the towel edge and closed there.
-ASSIST = {"idx": None, "left": None, "right": None, "closed_at": {"left": -1, "right": -1}, "steps": 0}
+ASSIST = {"idx": None, "left": None, "right": None, "closed_at": {"left": -1, "right": -1}, "steps": 0, "shaped": set()}
 ASSIST_R = float(os.environ.get("SHIDA_TOWEL_ASSIST_R", "0.04"))
 ASSIST_ON = os.environ.get("SHIDA_TOWEL_ASSIST", "1") == "1"
 
 
+def towel_start_shape(towels: dict) -> None:
+    """Two-towel D5 cases: a towel whose case entry has "shape": "zfold" starts "crumpled", laid out at the first step
+    as a Z-fold in three along its 0.40 m side (layers 0.14 / 0.14 / 0.12 m, 6 mm apart: a 30 x 14 cm pile centred
+    where it was spawned). Done on the flat towel so that its FEM rest shape stays flat (it can be spread again).
+    The corners do not meet in pairs (12 cm apart), so the start never counts as folded."""
+    import torch
+    for k, towel in towels.items():
+        if (CASE["objects"][k] or {}).get("shape") != "zfold" or k in ASSIST["shaped"]:
+            continue
+        p = towel.data.nodal_pos_w
+        pos = (p.torch if hasattr(p, "torch") else p)[0].clone()
+        c = pos.mean(dim=0)
+        s_ = (pos[:, 1] - c[1]) + 0.20                       # 0 .. 0.40 along the towel's y side (yaw 0 assumed)
+        y2 = torch.where(s_ <= 0.14 + 1e-4, s_, torch.where(s_ <= 0.28 + 1e-4, 0.28 - s_, s_ - 0.28))
+        layer = torch.where(s_ <= 0.14 + 1e-4, 0.0, torch.where(s_ <= 0.28 + 1e-4, 1.0, 2.0))
+        pos[:, 1] = c[1] + y2 - 0.07
+        pos[:, 2] = shida_cases.TZ + 0.003 + 0.006 * layer
+        dev = pos.device
+        ids = torch.tensor([0], dtype=torch.int32, device=dev)
+        towel.write_nodal_pos_to_sim_index(pos[None].contiguous(), env_ids=ids)
+        towel.write_nodal_velocity_to_sim_index(torch.zeros_like(pos)[None].contiguous(), env_ids=ids)
+        ASSIST["shaped"].add(k)
+        print(f"[shida_case] towel_start_shape {k}: Z-fold pile at {[round(float(v), 3) for v in c[:2]]}", flush=True)
+
+
 def towel_assist(env) -> None:
-    if CASE is None or not ASSIST_ON or "towel" not in CASE["objects"]:
+    """ASSIST[arm] = (towel key, node indices, offsets) while that gripper holds cloth. Two-towel D5 cases have
+    "towel" (white) and "towel2" (pink); a closing gripper takes the nodes of whichever towel is between its tips."""
+    if CASE is None:
+        return
+    keys = [k for k in ("towel", "towel2") if k in CASE["objects"]]
+    if not keys:
         return
     import torch
     u = getattr(env, "unwrapped", env)
     scene = u.scene
     try:
-        towel = scene["towel"]
+        towels = {k: scene[k] for k in keys}
     except Exception:
+        return
+    towel_start_shape(towels)
+    if not ASSIST_ON:
         return
     robot = scene["robot"]
     if ASSIST["idx"] is None:
@@ -229,9 +264,11 @@ def towel_assist(env) -> None:
         ASSIST["idx"] = {arm: (names.index(f"{arm}_arm_gripper_left_tip_link"), names.index(f"{arm}_arm_gripper_right_tip_link"))
                          for arm in ("left", "right")}
     ASSIST["steps"] += 1
-    pos = towel.data.nodal_pos_w
-    pos = (pos.torch if hasattr(pos, "torch") else pos)[0].clone()
-    held = []
+    pos = {}
+    for k, t in towels.items():
+        p = t.data.nodal_pos_w
+        pos[k] = (p.torch if hasattr(p, "torch") else p)[0].clone()
+    held = {}
     for arm in ("left", "right"):
         il, ir = ASSIST["idx"][arm]
         a, b = robot.data.body_pos_w[0, il], robot.data.body_pos_w[0, ir]
@@ -240,37 +277,45 @@ def towel_assist(env) -> None:
             print(f"[shida_case] towel_assist gap {arm} {gap:.4f} z {float(mid[2]):.3f}", flush=True)
         # 2026-11-25 (d5c1): a closed gripper that had gone 19 cm under the table top kept "holding" cloth nodes, which
         # were pulled through the table and the FEM towel exploded 2.5 m away. A hand under the table holds nothing.
-        under = float(mid[2]) < shida_cases.TZ - 0.03
+        # 2026-11-25 (round 8 d5c1): only UNDER the table top, i.e. inside its footprint. A hand in front of the near
+        # edge (x < 0.30) below the top's height is holding a hanging towel, as a real gripper would; releasing it
+        # there dropped the towel on the floor at frame 16 and wasted the remaining 240 frames.
+        on_table = 0.30 < float(mid[0]) < 1.15 and abs(float(mid[1])) < 0.70
+        under = on_table and float(mid[2]) < shida_cases.TZ - 0.03
         if gap > 0.045 or under:                         # open (or under the table): release whatever was held
-            if under and ASSIST[arm] is not None:
-                print(f"[shida_case] towel_assist release {arm}: fingertips {float(mid[2]):.3f} below the table top", flush=True)
-                ASSIST[arm] = None
             if ASSIST[arm] is not None:
-                print(f"[shida_case] towel_assist release {arm} step {ASSIST['steps']}", flush=True)
+                why = f"fingertips {float(mid[2]):.3f} below the table top" if under else f"step {ASSIST['steps']}"
+                print(f"[shida_case] towel_assist release {arm} {ASSIST[arm][0]}: {why}", flush=True)
             ASSIST[arm] = None
             ASSIST["closed_at"][arm] = -1
             continue
         if ASSIST["closed_at"][arm] < 0:
             ASSIST["closed_at"][arm] = ASSIST["steps"]
         if ASSIST[arm] is None and ASSIST["steps"] - ASSIST["closed_at"][arm] < 60:   # only right after closing
-            d = torch.linalg.norm(pos - mid, dim=1)
-            idx = torch.nonzero(d < ASSIST_R).flatten()
-            if len(idx):
-                ASSIST[arm] = (idx, (pos[idx] - mid).clone())
-                print(f"[shida_case] towel_assist grab {arm} nodes {len(idx)} at {[round(float(x), 3) for x in mid]}", flush=True)
+            best = None
+            for k in keys:
+                d = torch.linalg.norm(pos[k] - mid, dim=1)
+                idx = torch.nonzero(d < ASSIST_R).flatten()
+                if len(idx) and (best is None or float(d.min()) < best[0]):
+                    best = (float(d.min()), k, idx)
+            if best:
+                _, k, idx = best
+                ASSIST[arm] = (k, idx, (pos[k][idx] - mid).clone())
+                print(f"[shida_case] towel_assist grab {arm} {k} nodes {len(idx)} at {[round(float(x), 3) for x in mid]}", flush=True)
         if ASSIST[arm] is not None:
-            idx, off = ASSIST[arm]
+            k, idx, off = ASSIST[arm]
             new = mid + off
             over = (new[:, 0] > 0.30) & (new[:, 0] < 1.15) & (new[:, 1].abs() < 0.70)     # above the table top
             new[:, 2] = torch.where(over, torch.clamp(new[:, 2], min=shida_cases.TZ + 0.002), new[:, 2])
-            pos[idx] = new
-            held.append(idx)
-    if held:
-        dev = pos.device
+            pos[k][idx] = new
+            held.setdefault(k, []).append(idx)
+    for k, idxs in held.items():
+        towel = towels[k]
+        dev = pos[k].device
         ids = torch.tensor([0], dtype=torch.int32, device=dev)
         vel = towel.data.nodal_vel_w
         vel = (vel.torch if hasattr(vel, "torch") else vel)[0].clone()
-        for idx in held:
+        for idx in idxs:
             vel[idx] = 0.0
-        towel.write_nodal_pos_to_sim_index(pos[None].contiguous(), env_ids=ids)
+        towel.write_nodal_pos_to_sim_index(pos[k][None].contiguous(), env_ids=ids)
         towel.write_nodal_velocity_to_sim_index(vel[None].contiguous(), env_ids=ids)

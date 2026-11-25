@@ -168,7 +168,8 @@ for c in ("plate_pink", "plate_blue", "plate_red", "plate_yellow"):
 BAR = {"R": (1, 0, 0), "K": (0, 0, 0), "E": (0.839, 0.627, 0.114), "P": (0.439, 0.188, 0.627),   # E = earth yellow
        "Y": (1, 1, 0), "G": (0, 0.69, 0.314), "B": (0, 0.69, 0.941), "W": (1, 1, 1), "N": (1, 0.6, 0.6)}
 CARD_ORDERS = ["RKEP", "PREK", "KPRE", "RYGB", "BGYR", "YRBG",     # A-board cards (top to bottom)
-               "EPRK", "PEK", "PRE", "RKE", "GBRY", "YBG", "BRGY", "RGB"]   # B-board-like variants (shida_cases)
+               "EPRK", "PEK", "PRE", "RKE", "GBRY", "YBG", "BRGY", "RGB",   # B-board-like variants (shida_cases)
+               "WN", "NW"]                                                    # D5 towels: white / pink
 for order in CARD_ORDERS:
     CARD["o" + order] = [BAR[c] for c in order]
 for kind, cols in CARD.items():
@@ -248,9 +249,14 @@ TOWEL_X, TOWEL_Y, TOWEL_D = 0.30, 0.40, 0.02       # organiser's advice: 400 x 3
 NX, NY = int(round(TOWEL_X / TOWEL_D)) + 1, int(round(TOWEL_Y / TOWEL_D)) + 1
 
 
-def towel(name, fold=0.0):
+WHITE_TOWEL, PINK_TOWEL = (0.96, 0.94, 0.86), (0.98, 0.80, 0.72)    # from photos/towel_white.jpg, towel_pink.jpg
+
+
+def towel(name, fold=0.0, color=WHITE_TOWEL):
     """fold > 0: the near-left corner (-x, +y) is folded back over the towel along a 45-degree line,
-    `fold` metres from the corner (A-board D4 Case 4)."""
+    `fold` metres from the corner (A-board D4 Case 4).
+    The crumpled start of the two-towel D5 cases is NOT baked in here: the FEM rest shape is the authored mesh, so a
+    folded mesh would spring back to folded. shida_case_runtime lays the flat towel out as a Z-fold at the first step."""
     st = Usd.Stage.CreateNew(str(OUT / f"{name}.usd"))
     UsdGeom.SetStageMetersPerUnit(st, 1.0)
     UsdGeom.SetStageUpAxis(st, UsdGeom.Tokens.z)
@@ -277,11 +283,11 @@ def towel(name, fold=0.0):
     m.CreateSubdivisionSchemeAttr("none")
     m.CreateDoubleSidedAttr(True)
     m.CreateExtentAttr([(-TOWEL_X / 2, -TOWEL_Y / 2, 0), (TOWEL_X / 2, TOWEL_Y / 2, 0.006)])
-    m.CreateDisplayColorAttr([Gf.Vec3f(0.96, 0.94, 0.86)])
-    mat = UsdShade.Material.Define(st, "/World/Looks/towel_white")
-    sh = UsdShade.Shader.Define(st, "/World/Looks/towel_white/Shader")
+    m.CreateDisplayColorAttr([Gf.Vec3f(*color)])
+    mat = UsdShade.Material.Define(st, "/World/Looks/towel_cloth")
+    sh = UsdShade.Shader.Define(st, "/World/Looks/towel_cloth/Shader")
     sh.CreateIdAttr("UsdPreviewSurface")
-    sh.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.96, 0.94, 0.86))
+    sh.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*color))
     sh.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.95)
     mat.CreateSurfaceOutput().ConnectToSource(sh.ConnectableAPI(), "surface")
     UsdShade.MaterialBindingAPI.Apply(m.GetPrim())
@@ -292,3 +298,4 @@ def towel(name, fold=0.0):
 
 towel("towel")
 towel("towel_folded", fold=0.12)
+towel("towel_pink", color=PINK_TOWEL)                               # D5 two-towel cases

@@ -293,4 +293,44 @@ sent = drive(a, "Put the red tape roll into the brown box.", 24)
 print("13 lost then back:", sent, [(x["c"], x["status"]) for x in a.items], "done", a.done)
 assert not a.done and "final" not in fake.systems
 assert a.items[0]["status"] == "todo" and sent[-1].endswith("brown box")
+# 14. D5, two towels in the card's order (the team's D5). The card reader gives the real shades; the white towel's
+#     spread step is not re-checked once it is folded (a folded towel is not "spread flat"), so it never reopens.
+D5TWO = ("Following the colour card from top to bottom, take the towels one at a time: spread the towel flat, fold "
+         "it in half twice, then put it into the brown box.")
+asked = []
+
+
+def ans14(ids, n):
+    asked.append(list(ids))
+    return {**{k: k.startswith("keep") for k in ids}, "cur": n % 4 in (1, 2)}
+
+
+ap, a, fake = load({}, ans14, ["cream white", "peach pink"])
+sent = drive(a, D5TWO, 80)
+print("14 D5 two towels:", sent)
+assert sent[:8] == ["spread the white towel flat on the table", "fold the white towel in half", "fold the white towel in half again",
+                    "put the folded white towel into the brown box", "spread the pink towel flat on the table",
+                    "fold the pink towel in half", "fold the pink towel in half again", "put the folded pink towel into the brown box"], sent
+later = [ids for ids in asked if "keep1" in ids]
+assert later and all("keep0" not in ids for ids in later), "spread re-checked after the fold"
+# 14b. the reader sees only the pink bar (white on white paper): one direct question decides; pink on top -> pink first
+ap, a, fake = load({}, ans14, ["pink"])
+orig = fake.ask_json
+fake.ask_json = lambda system, content, **kw: {"pink": "top", "confidence": "high"} \
+    if "Is the pink bar the TOP half" in (content[0]["text"] if isinstance(content, list) else "") else orig(system, content, **kw)
+sent = drive(a, D5TWO, 6)
+print("14b D5 pink bar only:", sent)
+assert sent[0] == "spread the pink towel flat on the table"
+# 14c. the white towel falls to the floor during its fold: its remaining steps are given up, the pink towel follows
+def ans14c(ids, n):
+    out = {**{k: k.startswith("keep") for k in ids}, "cur": n in (1, 2)}
+    out["here"] = n not in (3, 4)
+    return out
+
+
+ans14c.sets_here = True
+ap, a, fake = load({}, ans14c, ["white", "pink"])
+sent = drive(a, D5TWO, 16)
+print("14c D5 towel lost:", sent, [(x["c"], x["status"]) for x in a.items])
+assert [x["status"] for x in a.items[:4]] == ["done", "lost", "lost", "lost"] and sent[2] == "spread the pink towel flat on the table"
 print("STRUCT OK")
