@@ -238,7 +238,13 @@ def towel_assist(env) -> None:
         mid, gap = (a + b) / 2, float(torch.linalg.norm(a - b))
         if ASSIST["steps"] % 32 == 0 and float(mid[2]) < 0.80:
             print(f"[shida_case] towel_assist gap {arm} {gap:.4f} z {float(mid[2]):.3f}", flush=True)
-        if gap > 0.045:                                  # open: release whatever was held
+        # 2026-11-25 (d5c1): a closed gripper that had gone 19 cm under the table top kept "holding" cloth nodes, which
+        # were pulled through the table and the FEM towel exploded 2.5 m away. A hand under the table holds nothing.
+        under = float(mid[2]) < shida_cases.TZ - 0.03
+        if gap > 0.045 or under:                         # open (or under the table): release whatever was held
+            if under and ASSIST[arm] is not None:
+                print(f"[shida_case] towel_assist release {arm}: fingertips {float(mid[2]):.3f} below the table top", flush=True)
+                ASSIST[arm] = None
             if ASSIST[arm] is not None:
                 print(f"[shida_case] towel_assist release {arm} step {ASSIST['steps']}", flush=True)
             ASSIST[arm] = None
@@ -254,7 +260,10 @@ def towel_assist(env) -> None:
                 print(f"[shida_case] towel_assist grab {arm} nodes {len(idx)} at {[round(float(x), 3) for x in mid]}", flush=True)
         if ASSIST[arm] is not None:
             idx, off = ASSIST[arm]
-            pos[idx] = mid + off
+            new = mid + off
+            over = (new[:, 0] > 0.30) & (new[:, 0] < 1.15) & (new[:, 1].abs() < 0.70)     # above the table top
+            new[:, 2] = torch.where(over, torch.clamp(new[:, 2], min=shida_cases.TZ + 0.002), new[:, 2])
+            pos[idx] = new
             held.append(idx)
     if held:
         dev = pos.device
