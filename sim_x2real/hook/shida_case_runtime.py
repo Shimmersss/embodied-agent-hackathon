@@ -222,7 +222,7 @@ BASE = {"pose": None, "warned": False, "locked": False, "n": 0}
 
 def _anchor(robot, p) -> None:
     """Spring-damper wrench on the root body towards its first pose (xy and yaw). Gains scale with the robot's total
-    mass so the 30 Hz update stays stable: omega 12 rad/s, damping ratio 0.8."""
+    mass so the 30 Hz update stays stable: omega 20 rad/s, damping ratio 0.7."""
     import torch
     if "m" not in BASE:
         try:
@@ -233,7 +233,7 @@ def _anchor(robot, p) -> None:
             print(f"[shida_case] hold_base: mass unknown ({exc!r}), using 60 kg", flush=True)
             BASE["m"] = 60.0
         print(f"[shida_case] hold_base: anchor on, robot mass {BASE['m']:.1f} kg", flush=True)
-    m, w, z = BASE["m"], 12.0, 0.8
+    m, w, z = BASE["m"], 20.0, 0.7                    # 12 rad/s left 1.8 cm / 2.8 deg (d1c1 oracle); 30 Hz: w*dt 0.67
     k, c = m * w * w, 2 * z * w * m
     I = m * 0.09                                       # ~ m * (0.3 m)^2 about z
     kr, cr = I * w * w, 2 * z * w * I
