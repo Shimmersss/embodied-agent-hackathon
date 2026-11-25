@@ -44,6 +44,13 @@ HOME_BASE_H = float(os.environ.get("AGENT_HOME_BASE_H", "0.164"))  # gripper bas
 NO_HOME = os.environ.get("AGENT_NO_HOME", "") not in ("", "0")
 IDLE_EPS = 0.002                                                  # m: arm command range inside one chunk
 IDLE_CHUNKS = int(os.environ.get("AGENT_IDLE_CHUNKS", "11"))      # consecutive still chunks before "arms idle"
+# "Arms stopped" from the MEASURED arm state (2026-11-25): the request carries both end-effector poses and grippers,
+# computed by the robot from its joint encoders. A request counts as still when, since the previous request, every
+# arm moved less than STILL_POS and every gripper less than STILL_GRIP (encoder noise is below that; calibrate from
+# the logged deltas on the first real run). AGENT_IDLE_SOURCE=command uses the old signal (WALLX's commanded rows).
+STILL_POS = float(os.environ.get("AGENT_STILL_POS", "0.003"))     # m per request
+STILL_GRIP = float(os.environ.get("AGENT_STILL_GRIP", "0.02"))    # gripper opening (0..1) per request
+IDLE_SOURCE = os.environ.get("AGENT_IDLE_SOURCE", "state")
 # (WALLX-like policies pause while aligning; the mock waits up to 10 chunks per waypoint, so shorter windows
 #  declared healthy grasps failed and restarted them)
 REF_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ref")   # wrist-camera examples of a successful hold
@@ -106,6 +113,19 @@ def log(**kw):
     with open(os.path.join(STATE_DIR, "agent_log.jsonl"), "a") as f:
         f.write(line + "\n")
     print(line, flush=True)
+
+
+def motion(prev, state) -> tuple[float, float] | None:
+    """Largest end-effector move (m) and gripper change (0..1) of both arms between two measured states."""
+    try:
+        dp = dg = 0.0
+        for k in ("follow1_pos", "follow2_pos"):
+            a, b = np.asarray(prev[k], float).reshape(-1), np.asarray(state[k], float).reshape(-1)
+            dp = max(dp, float(np.abs(b[:3] - a[:3]).max()))
+            dg = max(dg, abs(float(b[6] - a[6])))
+        return dp, dg
+    except Exception:
+        return None
 
 
 def idle(resp: dict) -> bool:
@@ -626,7 +646,7 @@ def handler(ws):
     with connect(BACKEND, max_size=None, compression=None, open_timeout=30) as be:
         hello = be.recv()
         ws.send(hello)
-        last_idle, idle_run, n_req = False, 0, 0
+        last_idle, idle_run, n_req, prev_state, moves = False, 0, 0, None, []
         for raw in ws:
             req = msgpack.unpackb(raw, object_hook=msgpack_numpy.decode)
             if (req.get("instruction") or "") == "conformance check":
@@ -644,13 +664,26 @@ def handler(ws):
             be.send(msgpack.packb(req, default=msgpack_numpy.encode))
             out = be.recv()
             # "idle" = commands unchanged for IDLE_CHUNKS chunks in a row (short dwells inside a motion don't count)
-            idle_run = idle_run + 1 if idle(msgpack.unpackb(out, object_hook=msgpack_numpy.decode)) else 0
+            m = motion(prev_state, req.get("state")) if prev_state is not None else None
+            prev_state = {k: np.asarray((req.get("state") or {}).get(k, []), float).copy() for k in ("follow1_pos", "follow2_pos")}
+            if m is not None:
+                moves.append(m)
+                still = m[0] < STILL_POS and m[1] < STILL_GRIP
+            if IDLE_SOURCE == "command" or m is None:
+                still = idle(msgpack.unpackb(out, object_hook=msgpack_numpy.decode))
+            idle_run = idle_run + 1 if still else 0
             last_idle = idle_run >= IDLE_CHUNKS
             getattr(agent, "agent", agent).idle_run = idle_run
             ws.send(out)
             n_req += 1
             if isinstance(agent, Background) and n_req % 50 == 0:   # the sim drops the socket at the end: log as we go
                 log(event="background_done", requests=n_req, requests_while_thinking=agent.total_skipped)
+            if n_req % 50 == 0 and moves:                            # measured motion per request, for calibration
+                dp = np.array([x[0] for x in moves]); dg = np.array([x[1] for x in moves])
+                log(event="motion_stats", requests=n_req, pos_mm_p10=round(float(np.percentile(dp, 10)) * 1000, 2),
+                    pos_mm_p50=round(float(np.median(dp)) * 1000, 2), grip_p50=round(float(np.median(dg)), 3),
+                    still_share=round(float(np.mean((dp < STILL_POS) & (dg < STILL_GRIP))), 2))
+                moves = []
         if isinstance(agent, Background):
             log(event="background_done", requests_while_thinking=agent.total_skipped)
 

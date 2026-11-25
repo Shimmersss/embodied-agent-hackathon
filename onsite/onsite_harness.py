@@ -84,6 +84,10 @@ class OnsiteAgent:
         self.idle = False
         self.complete = False
         self.calls = 0
+        self.prev_state = None            # measured arm state of the previous request
+        self.still_run = 0                # consecutive requests in which both arms (and grippers) did not move
+        self.skipped = 0                  # requests that ran while the agent was thinking
+        self.sent_before = None
 
     # -- format conversion ------------------------------------------------------------------------------------
     def to_agent_request(self, observation: dict) -> dict:
@@ -116,9 +120,14 @@ class OnsiteAgent:
             self.reset(goal)
         if self.complete:
             return None
+        req = self.to_agent_request(observation)
+        self._measure(req["state"])
         if self.future is None:
             self.calls += 1
-            self.future = self.pool.submit(self._run, self.to_agent_request(observation), self.idle)
+            self.sent_before = getattr(self.agent, "sent", None)
+            self.future = self.pool.submit(self._run, req, self.idle)
+        else:
+            self.skipped += 1
         try:
             out = self.future.result(timeout=self.fast_wait)
         except concurrent.futures.TimeoutError:
@@ -128,6 +137,11 @@ class OnsiteAgent:
             self.ap.log(event="onsite_agent_error", error=repr(exc))
             return self.current
         self.future = None
+        if self.skipped:                  # as in the sim (agent_proxy.Background): thinking time counts for the step
+            if getattr(self.agent, "sent", None) == self.sent_before and hasattr(self.agent, "chunks"):
+                self.agent.chunks += self.skipped
+                self.agent.since_check += self.skipped
+            self.skipped = 0
         if self.agent.done:
             self.complete = True
             self.ap.log(event="onsite_complete", calls=self.calls)
@@ -135,6 +149,21 @@ class OnsiteAgent:
         if out and out != self.ap.HOME:
             self.current = out
         return self.current
+
+    def _measure(self, state: dict):
+        """Arms stopped = measured end-effector poses and grippers (from the joint encoders) unchanged, within noise,
+        for IDLE_CHUNKS requests in a row (agent_proxy.STILL_POS / STILL_GRIP)."""
+        m = self.ap.motion(self.prev_state, state) if self.prev_state is not None else None
+        self.prev_state = {k: np.asarray(v, float).copy() for k, v in state.items()}
+        if m is None or self.ap.IDLE_SOURCE == "command":
+            return
+        self.still_run = self.still_run + 1 if (m[0] < self.ap.STILL_POS and m[1] < self.ap.STILL_GRIP) else 0
+        self.idle = self.still_run >= self.ap.IDLE_CHUNKS
+        if self.agent is not None:
+            self.agent.idle_run = self.still_run
+        self.calls_m = getattr(self, "calls_m", 0) + 1
+        if self.calls_m % 50 == 0:        # measured motion, to calibrate the thresholds on the real robot
+            self.ap.log(event="motion_sample", pos_mm=round(m[0] * 1000, 2), grip=round(m[1], 3), still_run=self.still_run)
 
     def observe_reply(self, reply_frame: bytes):
         """Idle = WALLX's 32 rows barely move (both arms, position and gripper)."""
@@ -148,9 +177,10 @@ class OnsiteAgent:
                 g = np.asarray(a.get("gripper"), float).reshape(-1)
                 if np.ptp(p, axis=0).max() > IDLE_POS or np.ptp(g) > IDLE_GRIP * 1.526:
                     moving = True
-            self.idle = bool(acts) and not moving
+            if self.ap.IDLE_SOURCE == "command":      # old signal: WALLX's commanded rows barely move
+                self.idle = bool(acts) and not moving
         except Exception:
-            self.idle = False
+            pass
 
 
 class OnsiteHarness(official.Harness):

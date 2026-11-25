@@ -30,6 +30,7 @@ import msgpack
 import msgpack_numpy
 import numpy as np
 from scipy.spatial.transform import Rotation as R
+from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 from websockets.sync.server import serve
 
@@ -51,6 +52,20 @@ LIFT_CMD = float(os.environ.get("SHIDA_LIFT", "0.379"))
 # Rows the sim executes per chunk (policy execute_horizon). Below 32 the bridge uses training-time RTC: the next
 # request carries the previous chunk (row 0 + the rows not executed yet) so the new chunk continues it smoothly.
 # The sim pauses during inference, so no rows run meanwhile: inference_delay 1 and execution starts at row 0.
+# On-site end-to-end test (agent/onsite_sim.sh): WALLX_ENDPOINT is our onsite harness instead of the WALLX API.
+#   WALLX_IMG_FORMAT=b64 sends JPEG Base64 strings like the real robot client (the official harness requires them);
+#   WALLX_ONSITE=1: the harness closing the session with code 1000 means "agent judged the task complete" ->
+#   write SHIDA_AGENT_DONE_FILE (the sim ends the episode, as the operator would in WebUI) and never reconnect.
+IMG_FMT = os.environ.get("WALLX_IMG_FORMAT", "bytes")
+ONSITE = os.environ.get("WALLX_ONSITE", "") == "1"
+DONE_FILE = os.environ.get("SHIDA_AGENT_DONE_FILE", "")
+SESSION = {"complete": False}
+
+
+class TaskComplete(Exception):
+    pass
+
+
 EXEC = int(os.environ.get("WALLX_EXEC", "32"))
 USE_RTC = EXEC <= H - 2 and os.environ.get("WALLX_RTC", "1") != "0"
 RTC = {"inst": None, "prev": None}
@@ -91,11 +106,13 @@ def api_to_sim(block: dict, arm: str, lift: float) -> np.ndarray:
 
 def _jpeg(v):
     if isinstance(v, (bytes, bytearray)):
-        return bytes(v)
-    s = str(v)
-    if s.startswith("data:"):
-        s = s.split(",", 1)[1]
-    return base64.b64decode(s)
+        b = bytes(v)
+    else:
+        s = str(v)
+        if s.startswith("data:"):
+            s = s.split(",", 1)[1]
+        b = base64.b64decode(s)
+    return base64.b64encode(b).decode("ascii") if IMG_FMT == "b64" else b
 
 
 class Api:
@@ -118,6 +135,14 @@ class Api:
                     self._connect()
                 self.ws.send(msgpack.packb(payload, use_bin_type=True, default=msgpack_numpy.encode))
                 return msgpack.unpackb(self.ws.recv(timeout=90), raw=False, object_hook=msgpack_numpy.decode)
+            except ConnectionClosed as exc:
+                if ONSITE and exc.rcvd is not None and exc.rcvd.code == 1000:
+                    self.ws = None
+                    raise TaskComplete(exc.rcvd.reason)
+                last = exc
+                log(event="api_retry", attempt=attempt, err=f"{type(exc).__name__}: {str(exc)[:160]}")
+                self.close()
+                time.sleep(2 + 3 * attempt)
             except Exception as exc:     # 502 / timeouts: reconnect and retry
                 last = exc
                 log(event="api_retry", attempt=attempt, err=f"{type(exc).__name__}: {str(exc)[:160]}")
@@ -170,6 +195,8 @@ def handle(req):
     lift = float(np.asarray(state.get("lift", [0.379]), float).reshape(-1)[0])
     head = np.asarray(state.get("head_pos", [0.0, 0.45]), float).reshape(-1)[:2]
     inst = (req.get("instruction") or "").strip()
+    if SESSION["complete"]:                      # the onsite agent ended the session: hold until the sim stops
+        return hold(state, lift, head)
     if not inst or inst == "conformance check":
         RTC["prev"] = None
         return hold(state, lift, head)
@@ -193,6 +220,13 @@ def handle(req):
     t0 = time.time()
     try:
         resp = API.infer(payload)
+    except TaskComplete as done:
+        SESSION["complete"] = True
+        log(event="onsite_complete", reason=str(done))
+        if DONE_FILE:
+            with open(DONE_FILE, "w") as fh:
+                fh.write(json.dumps({"complete": True, "via": "onsite harness", "t": time.time()}))
+        return hold(state, lift, head)
     except Exception as exc:
         log(event="api_down", instruction=inst, err=str(exc)[:200])
         return hold(state, lift, head)

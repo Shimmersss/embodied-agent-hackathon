@@ -37,6 +37,16 @@ CAUTION = ('A wrong "yes" makes the robot skip work, a wrong "no" only costs a f
            'are sure. The head camera looks down at an angle, so objects behind or beside each other can look stacked '
            'or "in" something: use the wrist views too. Held in a gripper or lying on the rim does not count as in / on.')
 
+# What each colour word means for the real props (real-photo test 2026-11-25: DeepSeek called the pale beige
+# earth-yellow roll "orange" -> the agent would have excluded it as the orange look-alike).
+HINTS = {
+    "d1": ("red = the magenta / rose-red roll; black; yellow = the PALE beige / cream / sand-coloured (earth-yellow) "
+           "roll; purple = violet; orange = only a saturated, vivid orange roll (like a traffic cone). A pale beige or "
+           "peach roll is yellow, not orange."),
+    "d3": ("red; yellow; green = lime green; blue = light blue / cyan; orange = only a saturated orange cube that is "
+           "clearly not red."),
+}
+
 DEMOS = {
     "d1": {"obj": "tape roll", "colours": ["red", "black", "yellow", "purple", "orange"], "target": "the brown box",
            "place": ["put the {c} tape roll into the brown box", "pick up the {c} tape roll and put it in the brown box",
@@ -68,6 +78,7 @@ SYNONYMS = {
 PARSE = """You turn a table-top robot task into a checklist. Reply with JSON only.
 You get the task, the colour card read from a zoomed crop (if the task has one) and the head camera image.
 Use ONLY these colour words: {colours}.
+What they look like: {hints}
 - "items": the colours of the {obj}s to handle, in the order the task requires (card order if the task refers to the
   card; for a tower the first item is the bottom cube). Only {obj}s the task asks for.
 - "exclude": colours of {obj}s on the table that must NOT be moved or used (e.g. "do not move the other rolls",
@@ -163,7 +174,7 @@ class StructAgent(SuperAgent):
         if bars:
             text += f"Colour card, top to bottom (read from a zoomed crop, reliable): {bars}\n"
         text += "Head camera image:"
-        out = self.llm.ask_json(PARSE.format(colours=", ".join(d["colours"]), obj=d["obj"]),
+        out = self.llm.ask_json(PARSE.format(colours=", ".join(d["colours"]), obj=d["obj"], hints=HINTS[self.demo]),
                                 [{"type": "text", "text": text}] + self._views(views, ("camera_front",)), max_tokens=3000)
         items = [c for c in (norm(self.demo, x) for x in out.get("items", [])) if c]
         present = [c for c in (norm(self.demo, x) for x in out.get("present", [])) if c]
@@ -202,7 +213,8 @@ class StructAgent(SuperAgent):
         for c in self.exclude:
             qs[f"held_{c}"] = f"Is a gripper holding a {self.w(c)} {d['obj']}?"
             qs[f"in_{c}"] = d["wrong_in_q"].format(c=self.w(c))
-        text = (f"Task: {self.task}\nQuestions:\n" + "\n".join(f"- {k}: {q}" for k, q in qs.items()) +
+        text = (f"Task: {self.task}\nColour names: {HINTS[self.demo]}\nQuestions:\n" +
+                "\n".join(f"- {k}: {q}" for k, q in qs.items()) +
                 "\nAlso fill \"on_top\" for the current object if something lies on it.\nCurrent images:")
         out = self.llm.ask_json(CHECK, [{"type": "text", "text": text}] +
                                 self._views(views, ("camera_front", "camera_left", "camera_right")), max_tokens=1500)
