@@ -1,10 +1,12 @@
 #!/bin/bash
 # Sim worker: pops jobs "<tag> <case> <variant> <ds|gpt>" from a job file until it is empty.
 # usage: queue.sh <jobs file, e.g. shida/state/q6/jobs.txt>      (run 2 workers: one per sim slot)
-# Same settings for every run: real WALLX, 450 requests = 8 min robot time (organiser: 8 min per case), on-site agent rules.
+# Same settings for every run: real WALLX, 260 requests = the real robot's 8 minutes (organiser: 8 min per case; in sync
+# mode each 1.08 s chunk is followed by ~0.8 s of inference, so 8 min hold ~255 chunks; 2026-11-25), on-site agent rules.
+# Job variant "onsite" runs the on-site end-to-end path instead (onsite_sim.sh, agent struct).
 cd /home/chase/LZX
 Q=${1:-shida/state/q5/jobs.txt}
-export SHIDA_BACKEND=real CASE_TIMEOUT=3000 SHIDA_MAX_FRAMES=${SHIDA_MAX_FRAMES:-450} AGENT_PUT_SENSOR=0 AGENT_NO_HOME=1 SHIDA_SLOTS="a b"
+export SHIDA_BACKEND=real CASE_TIMEOUT=2400 SHIDA_MAX_FRAMES=${SHIDA_MAX_FRAMES:-260} AGENT_PUT_SENSOR=0 AGENT_NO_HOME=1 SHIDA_SLOTS="a b"
 while true; do
   job=$(flock $Q.lock bash -c "head -n1 $Q; sed -i 1d $Q")
   [ -z "$job" ] && break
@@ -17,7 +19,11 @@ while true; do
              DEEPSEEK_TEMPERATURE=none DEEPSEEK_PROXY=http://127.0.0.1:18890
     fi
     echo "START $(date +%H:%M) $job"
-    shida/agent/run_case.sh $1 $2
+    if [ "$3" = onsite ]; then
+      shida/agent/onsite_sim.sh $1 $2 struct
+    else
+      shida/agent/run_case.sh $1 $2
+    fi
   )
 done
 echo WORKER_DONE

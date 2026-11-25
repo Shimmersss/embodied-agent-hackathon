@@ -20,7 +20,7 @@ env -u AGENT_VARIANT -u AGENT_DIR -u AGENT_DONE_FILE AGENT_WARMUP_CHUNKS=3 \
     --variant $V --run-dir $D.onsite > $D.onsite.log 2>&1 &
 HPID=$!
 sleep 6
-export SHIDA_BACKEND=real CASE_TIMEOUT=3000 SHIDA_MAX_FRAMES=450 AGENT_NO_HOME=1 AGENT_VARIANT=direct \
+export SHIDA_BACKEND=real CASE_TIMEOUT=2400 SHIDA_MAX_FRAMES=${SHIDA_MAX_FRAMES:-260} AGENT_NO_HOME=1 AGENT_VARIANT=direct \
        WALLX_ENDPOINT=ws://127.0.0.1:$HP WALLX_IMG_FORMAT=b64 WALLX_ONSITE=1
 echo "START $(date +%H:%M) onsite $V $C slot $SLOT harness :$HP"
 run_one_case $C $D
