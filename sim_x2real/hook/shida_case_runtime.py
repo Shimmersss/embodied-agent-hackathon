@@ -205,6 +205,35 @@ def done() -> bool:
     return bool(STATE["done"])
 
 
+# ------------------------------------------------------------------------------------------------ base hold
+# SIM-ONLY fidelity fix (declared, 2026-11-25): the Quanta X1 base is a free body in X2Real, and the arms pressing on
+# the table shoved it around: d4c6 (round 8) ended 40 cm away and turned 69 deg, d5t1 turned 11 deg and lost sight
+# of the pink towel. WALLX never drives the base (the bridge sends zero base velocity, return_body off, as the
+# organiser advises), and the real robot is heavy with locked wheels, so the base is held at its first pose.
+HOLD_BASE = os.environ.get("SHIDA_HOLD_BASE", "1") == "1"
+BASE = {"pose": None, "warned": False}
+
+
+def hold_base(env) -> None:
+    if not HOLD_BASE:
+        return
+    import torch
+    robot = getattr(env, "unwrapped", env).scene["robot"]
+    p = robot.data.root_link_pose_w
+    p = (p.torch if hasattr(p, "torch") else p)[0:1].clone()
+    if BASE["pose"] is None:
+        BASE["pose"] = p
+        print(f"[shida_case] hold_base at {[round(float(v), 3) for v in p[0, :3]]}", flush=True)
+        return
+    drift = float(torch.linalg.norm(p[0, :2] - BASE["pose"][0, :2]))
+    if drift > 0.01 and not BASE["warned"]:
+        print(f"[shida_case] hold_base: base pushed {drift * 100:.1f} cm, put back (logged once)", flush=True)
+        BASE["warned"] = True
+    ids = torch.tensor([0], dtype=torch.int32, device=p.device)
+    robot.write_root_pose_to_sim_index(root_pose=BASE["pose"], env_ids=ids)
+    robot.write_root_velocity_to_sim_index(root_velocity=torch.zeros((1, 6), dtype=p.dtype, device=p.device), env_ids=ids)
+
+
 # ------------------------------------------------------------------------------------------------ towel grasp assist
 # SIM-ONLY workaround (declared): PhysX surface cloth cannot be held by friction between two rigid fingertips
 # (it slides out as a small tent; surface deformables have no kinematic node targets). While a gripper that has

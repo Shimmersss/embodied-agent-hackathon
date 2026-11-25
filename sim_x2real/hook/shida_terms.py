@@ -37,6 +37,10 @@ def case_done(env, **_ignored) -> torch.Tensor:
     try:
         import shida_case_runtime
         try:
+            shida_case_runtime.hold_base(env)
+        except Exception as exc:
+            print(f"[shida_case] hold_base failed: {exc!r}", flush=True)
+        try:
             shida_case_runtime.towel_assist(env)
         except Exception as exc:
             print(f"[shida_case] towel_assist failed: {exc!r}", flush=True)
