@@ -145,7 +145,7 @@ Name objects ONLY with these words: {vocab}.
 Reply {{"move": [..], "exclude": [..], "box_side": "left|right|null", "notes": "<one sentence>"}}"""
 
 
-def item_steps(demo: str, move: list, box_side: str | None) -> list:
+def item_steps(demo: str, move: list, box_side: str | None, task: str = "") -> list:
     """The checklist as steps; each step has its own commands (templates) and done question."""
     steps = []
     if demo == "d2":
@@ -163,9 +163,14 @@ def item_steps(demo: str, move: list, box_side: str | None) -> list:
         # round 8 d4c2: our "... put it on the right side of the table" moved the towel 10 cm; the organiser's own words
         # (super sent them in round 7) cleared it in all four runs -> the organiser's phrase first. The done question
         # follows the scoring (no towel part on any item), "on the right side" was judged done while it still covered.
+        # round 8 d4c5: the clause alone got one towel grab (moved 7.6 cm); super's round-7 runs sent the organiser's
+        # WHOLE task sentence and cleared the towel every time -> that sentence first, the clause as the rewording.
+        full = " ".join(task.split())
+        cmds = ([full] if "towel" in full.lower() else []) + [
+            "lift the towel off and leave it on one side of the table",
+            f"lift the towel off and put it on the {side} side of the table"]
         steps.append({"c": "towel", "kind": "towel", "first": True,
-                      "cmds": ["lift the towel off and leave it on one side of the table",
-                               f"lift the towel off and put it on the {side} side of the table"],
+                      "cmds": cmds,
                       "q": ("Is the towel lying ON THE TABLE TOP off to one side (not on the floor), with every item "
                             "(battery, tissue pack, playing-card box, red tape roll) fully visible and no part of the towel "
                             "on any of them?"),
@@ -350,7 +355,7 @@ class StructAgent(SuperAgent):
                 exclude = list(dict.fromkeys(exclude + [n for n in names if n not in moved]))
             key = lambda m: EASY_FIRST.index(m["object"] if isinstance(m, dict) else m) if (m["object"] if isinstance(m, dict) else m) in EASY_FIRST else 9   # noqa: E731
             move = sorted(move, key=key)
-            self.items = [dict(st, status="todo", tries=0, since=0, alt=0) for st in item_steps(self.demo, move, box_side)]
+            self.items = [dict(st, status="todo", tries=0, since=0, alt=0) for st in item_steps(self.demo, move, box_side, self.task or "")]
         else:
             self.items = [dict(st, status="todo", tries=0, since=0, alt=0) for st in d5_steps(self.task)]
         moving = {x["c"] for x in self.items}
