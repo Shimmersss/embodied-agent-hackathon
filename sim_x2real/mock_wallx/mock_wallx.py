@@ -273,7 +273,10 @@ def script_d1(world):
         if tape not in w.d.get("objects", {}):        # d1c1 has only the red roll (crashed the mock after it)
             continue
         p, _ = w.obj(tape)
-        arm = side(p)
+        # the arm on the box's side does pick and place: the right arm reaching to the left box only got to
+        # z 0.75-0.79 (below the 7.5 cm wall top) and pushed / lifted the box (d1c3 oracle, or13); picking across
+        # the body at table height is reachable
+        arm = side(box_p) if os.environ.get("SHIDA_ORACLE_BOX_ARM", "1") == "1" else side(p)
         # yaw pi/2: fingers close/open along x, where the box interior leaves ~4 cm per side (along y the fingers hit
         # the side wall on release, and the kinematic box then shoves the free-standing robot base)
         ok = yield from pick(w, arm, tape, grasp_dz=0.004, yaw=math.pi / 2, lift_h=0.08, open_w=1.0)
