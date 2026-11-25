@@ -215,7 +215,9 @@ def d5_steps(task: str, order: list | None = None) -> list:
         if col or "spread" in low or "flat" in low or "unfold" in low:
             steps.append({"c": tag + "spread", "kind": "towel", "towel": col, "tq": tq,
                           "cmds": [f"spread the {t} flat on the table", f"unfold the {t} and lay it flat"],
-                          "q": f"Is the {tq} lying flat and fully spread out on the table (no corner folded over)?",
+                          "q": (f"Is the {tq} lying flat and fully spread out on the table (no corner folded over)? Spread out, it is "
+                                f"a large flat sheet about 30 x 40 cm, much bigger than the colour card; a small pile or "
+                                f"lump of cloth is NOT spread."),
                           "undo_q": f"Has the {tq} clearly been crumpled up again (no longer spread out or folded)?"})
         steps.append({"c": tag + "fold1", "kind": "towel", "towel": col, "tq": tq,
                       "cmds": [f"fold the {t} in half", f"fold the {t} in half once"],
