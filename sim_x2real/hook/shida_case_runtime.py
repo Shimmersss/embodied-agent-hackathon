@@ -214,8 +214,43 @@ def done() -> bool:
 # SHIDA_HOLD_BASE: "lock" (default) = lock the wheels (very high wheel-joint damping), as the real robot's wheels are
 # locked; "pose" = the first fix, writing the base pose back every step -- the oracle check showed it disturbs the arm
 # (d1c1 scripted: 10/10 without it, 4/10 with it: the carrying hand could not rise over the box wall); "0" = off.
-HOLD_BASE = os.environ.get("SHIDA_HOLD_BASE", "lock")
+# "anchor" (default since the d1c1 oracle drifted 10.7 cm with locked wheels alone): locked wheels plus a stiff
+# spring-damper force on the base towards its first pose -- a physical anchor, no teleport.
+HOLD_BASE = os.environ.get("SHIDA_HOLD_BASE", "anchor")
 BASE = {"pose": None, "warned": False, "locked": False, "n": 0}
+
+
+def _anchor(robot, p) -> None:
+    """Spring-damper wrench on the root body towards its first pose (xy and yaw). Gains scale with the robot's total
+    mass so the 30 Hz update stays stable: omega 12 rad/s, damping ratio 0.8."""
+    import torch
+    if "m" not in BASE:
+        try:
+            m = robot.root_view.get_masses()
+            m = (m.torch if hasattr(m, "torch") else torch.as_tensor(np.asarray(m)))
+            BASE["m"] = float(m.reshape(-1).sum()) if m.numel() else 60.0
+        except Exception as exc:
+            print(f"[shida_case] hold_base: mass unknown ({exc!r}), using 60 kg", flush=True)
+            BASE["m"] = 60.0
+        print(f"[shida_case] hold_base: anchor on, robot mass {BASE['m']:.1f} kg", flush=True)
+    m, w, z = BASE["m"], 12.0, 0.8
+    k, c = m * w * w, 2 * z * w * m
+    I = m * 0.09                                       # ~ m * (0.3 m)^2 about z
+    kr, cr = I * w * w, 2 * z * w * I
+    v = robot.data.root_lin_vel_w
+    v = (v.torch if hasattr(v, "torch") else v)[0]
+    om = robot.data.root_ang_vel_w
+    om = (om.torch if hasattr(om, "torch") else om)[0]
+    q0, q = BASE["pose"][0, 3:7], p[0, 3:7]            # x, y, z, w
+    yaw = lambda q: math.atan2(2 * (float(q[3]) * float(q[2]) + float(q[0]) * float(q[1])),   # noqa: E731
+                               1 - 2 * (float(q[1]) ** 2 + float(q[2]) ** 2))
+    dyaw = (yaw(q) - yaw(q0) + math.pi) % (2 * math.pi) - math.pi
+    f = torch.zeros((1, 1, 3), device=p.device)
+    t = torch.zeros((1, 1, 3), device=p.device)
+    f[0, 0, :2] = -k * (p[0, :2] - BASE["pose"][0, :2]) - c * v[:2]
+    t[0, 0, 2] = -kr * dyaw - cr * float(om[2])
+    robot.permanent_wrench_composer.set_forces_and_torques_index(
+        forces=f, torques=t, body_ids=[0], env_ids=torch.tensor([0], dtype=torch.int32, device=p.device), is_global=True)
 
 
 def hold_base(env) -> None:
@@ -228,7 +263,9 @@ def hold_base(env) -> None:
     if BASE["pose"] is None:
         BASE["pose"] = p
         print(f"[shida_case] hold_base ({HOLD_BASE}) at {[round(float(v), 3) for v in p[0, :3]]}", flush=True)
-    if HOLD_BASE == "lock":
+    if HOLD_BASE in ("lock", "anchor"):
+        if HOLD_BASE == "anchor":
+            _anchor(robot, p)
         if not BASE["locked"]:
             ids = [i for i, n in enumerate(robot.joint_names) if "wheel" in n]
             if ids:

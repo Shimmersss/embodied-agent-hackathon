@@ -188,8 +188,50 @@ def place(world, arm, tcp_goal, yaw, label, approach=0.06, release_open=0.45, lo
 
 
 # ----------------------------------------------------------------------------- task scripts
+def case_plan():
+    """What the case's rubric asks for (the oracle follows the case, not one fixed demo routine): objects in order,
+    objects that must stay put, D2 plates. Read from shida_cases (SHIDA_CASE), None when unknown."""
+    cid = os.environ.get("SHIDA_CASE")
+    if not cid:
+        return None
+    try:
+        sys.path.insert(0, "/home/chase/LZX/shida/hook")
+        import shida_cases
+        c = shida_cases.CASES[cid]
+    except Exception as exc:
+        log(event="case_plan_error", error=repr(exc))
+        return None
+    order, keep, plates, stack = [], set(), {}, {}
+    for r in c["rubric"]:
+        kind, args = r[1], r[2:]
+        if kind in ("order_into_box", "stack_order") and args and isinstance(args[0], list):
+            order = list(args[0])
+        elif kind == "in_box_each" and args and isinstance(args[0], list):
+            order += [o for o in args[0] if o not in order]
+        elif kind in ("in_box", "lifted", "lifted_after_disturb") and args and isinstance(args[0], str):
+            order += [args[0]] if args[0] not in order else []
+        elif kind in ("on_plate", "upright_on_plate") and len(args) >= 2:
+            order += [args[0]] if args[0] not in order else []
+            plates[args[0]] = args[1]
+        elif kind == "stack_layer":
+            stack[args[1]] = args[0]
+        elif kind in ("unmoved",) and args:
+            keep |= set(args[0])
+        elif kind in ("not_in_box", "not_on_plate") and args:
+            keep.add(args[0])
+        elif kind == "lifted_only" and len(args) >= 2:
+            order += [args[0]] if args[0] not in order else []
+            keep |= set(args[1])
+    if stack and len(stack) >= len(order):              # d3c5 lists layers 3-4 only next to the full stack_order
+        order = [stack[k] for k in sorted(stack)]
+    plan = {"order": [o for o in order if o not in keep], "keep": sorted(keep), "plates": plates}
+    log(event="case_plan", case=cid, **plan)
+    return plan
+
+
 def script_d3(world):
-    order = ["cube_red", "cube_yellow", "cube_green", "cube_blue"]
+    plan = case_plan()
+    order = plan["order"] if plan and plan["order"] else ["cube_red", "cube_yellow", "cube_green", "cube_blue"]
     plate_p, _ = world.obj("plate_pink")
     support = None
     for k, cube in enumerate(order):
@@ -219,7 +261,8 @@ def side(p):
 
 def script_d1(world):
     """Tape rolls into the box in card order; grasp across the outer diameter, release just above the rim."""
-    order = ["tape_red", "tape_black", "tape_dirty_yellow", "tape_purple"]
+    plan = case_plan()
+    order = plan["order"] if plan and plan["order"] else ["tape_red", "tape_black", "tape_dirty_yellow", "tape_purple"]
     box_p, _ = world.obj("box")
     # Box interior is 17.2 x 24.2 cm: two columns (y = +-0.055) of two layers. Rolls are lowered into place rather
     # than dropped (dropped rolls bounced out), and released with a 0.55 opening so the fingers clear the side walls.
@@ -237,7 +280,7 @@ def script_d1(world):
         if not ok:
             log(event="give_up", obj=tape)
             continue
-        dy, layer = slots[tape]
+        dy, layer = slots.get(tape) or list(slots.values())[order.index(tape) % 4]
         centre_z = floor + 0.01 + 0.02 * layer + (0.0025 if tape == "tape_purple" else 0.0)
         goal = [box_p[0], box_p[1] + dy, centre_z + 0.004 + 0.008]
         yield from place(yield_world(), arm, goal, math.pi / 2, f"box slot for {tape}", approach=0.08, release_open=0.6)
@@ -249,20 +292,30 @@ def script_d2(world):
     plate_top = lambda w, n: w.obj(n)[0] + np.array([0, 0, 0.003])
     # card box: long side along y on the far half of the blue plate
     w = yield_world()
-    p, _ = w.obj("card_box")
-    ok = yield from pick(w, side(p), "card_box", grasp_dz=0.004, period=math.pi)
+    plan = case_plan()
+    want = set(plan["order"]) if plan and plan["order"] else {"card_box", "bottle", "battery", "tissue"}
+    have = lambda w, n: n in w.d.get("objects", {}) and n in want   # noqa: E731  (A-board cases: one to four items)
+    ok = False
+    if have(w, "card_box"):
+        p, _ = w.obj("card_box")
+        half_h = float(p[2]) - TABLE_Z                 # 0.009 lying flat, 0.029 standing on its long edge (D2 now)
+        ok = yield from pick(w, side(p), "card_box", grasp_dz=0.004, period=math.pi)
     if ok:
         t = plate_top(yield_world(), "plate_blue")
-        yield from place(yield_world(), side(p), [t[0] + 0.01, t[1] + 0.04, t[2] + 0.009 + 0.004 + 0.006], 0.0, "blue plate (card box)")
+        yield from place(yield_world(), side(p), [t[0] + 0.01, t[1] + 0.04, t[2] + half_h + 0.004 + 0.006], 0.0, "blue plate (card box)")
     # bottle: grasp the shoulder (10 cm above its base), set it upright on the near half of the blue plate
     w = yield_world()
-    p, _ = w.obj("bottle")
-    ok = yield from pick(w, side(p), "bottle", grasp_dz=0.085, yaw=0.0, lift_h=0.05, approach=0.03)
+    ok = False
+    if have(w, "bottle"):
+        p, _ = w.obj("bottle")
+        ok = yield from pick(w, side(p), "bottle", grasp_dz=0.085, yaw=0.0, lift_h=0.05, approach=0.03)
     if ok:
         t = plate_top(yield_world(), "plate_blue")
         yield from place(yield_world(), side(p), [t[0] - 0.03, t[1] - 0.04, t[2] + 0.085 + 0.004], 0.0, "blue plate (bottle)", approach=0.03, stage_out=True, slide_back=0.09, release_open=0.6)
     for obj, plate, half in (("battery", "plate_red", 0.016), ("tissue", "plate_yellow", 0.010)):
         w = yield_world()
+        if not have(w, obj):
+            continue
         p, _ = w.obj(obj)
         ok = yield from pick(w, side(p), obj, grasp_dz=0.004, period=math.pi)
         if ok:
@@ -311,7 +364,10 @@ def pinch_and_drag(w, arm, node_xy_z, inward, to_xy, label):
 def script_d4(world):
     """Drag the towel to the left side in two pinches (left arm), then box the four items (right arm)."""
     items = ["tape_red", "card_box", "battery", "tissue"]
+    plan = case_plan()
     order = os.environ.get("SHIDA_D4_ORDER", ",".join(items)).split(",")
+    if plan is not None:                                  # only what the case asks (d4c1: none, d4c2: the battery)
+        order = [o for o in plan["order"] if o in items]
     yield Step("let towel settle", home_targets(), tol=0.05, dwell=2)
     w = yield_world()
     n = towel_nodes(w)
@@ -320,8 +376,12 @@ def script_d4(world):
     elif len(n) == 0:
         log(event="no_towel_state")
     else:
-        mid = TOWEL_NX // 2
-        left_edge = n[(TOWEL_NX - 1) * TOWEL_NX + mid]          # j = NY-1 (max y)
+        # edge midpoints by position (the towel grid changed from 21 x 21 to 16 x 21 nodes; indices crashed the mock)
+        def edge_mid(sign):
+            band = n[sign * n[:, 1] > sign * (n[:, 1].max() if sign > 0 else n[:, 1].min()) - 0.02] if sign > 0 else \
+                n[n[:, 1] < n[:, 1].min() + 0.02]
+            return band[np.argsort(band[:, 0])[len(band) // 2]]
+        left_edge = edge_mid(+1)                                 # max-y edge
         log(event="towel_left_edge", p=[round(v, 3) for v in left_edge])
         yield from pinch_and_drag(w, "left", left_edge, (0.0, -0.015), (left_edge[0], 0.30), "left edge")
         for attempt in range(2):
@@ -331,7 +391,7 @@ def script_d4(world):
             if not cov:
                 break
             n = towel_nodes(w)
-            right_edge = n[mid]                                  # j = 0 (originally min y)
+            right_edge = edge_mid(-1)                            # min-y edge
             log(event="towel_right_edge", p=[round(v, 3) for v in right_edge])
             yield from pinch_and_drag(w, "left", right_edge, (0.0, 0.015), (right_edge[0], 0.31), f"fold {attempt + 1}")
     slots = {"tape_red": (-0.05, 0.02), "card_box": (0.05, 0.02), "battery": (-0.05, -0.03), "tissue": (0.05, -0.03)}
@@ -808,8 +868,8 @@ def pick_script(instruction):
         return "d4"
     if "cube" in s or "stack" in s:
         return "d3"
-    if "trash" in s or "sort" in s:
-        return "d2"
+    if "trash" in s or "sort" in s or ("plate" in s and any(k in s for k in ("battery", "bottle", "card", "tissue", "waste"))):
+        return "d2"          # A-board D2 cases say "put the playing-card box onto the blue plate", "hazardous waste"
     if "tape" in s or "roll" in s:
         return "d1"
     return None
