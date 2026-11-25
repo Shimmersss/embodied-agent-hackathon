@@ -216,7 +216,9 @@ for name in ("tape_red", "tape_black", "tape_dirty_yellow", "tape_purple", "tape
 
 # ---------------------------------------------------------------- storage box 25x18x7.5 cm (kinematic), origin at bottom centre
 L, W, H, t = 0.25, 0.18, 0.075, 0.004
-p = Prop("storage_box", 2.0, kinematic=False, friction=0.8)   # dynamic: a kinematic box shoved the free robot base
+# dynamic: a kinematic box shoved the free robot base. 2.0 -> 0.3 kg (2026-11-25): the base is now held in place
+# (shida_case_runtime.hold_base), and a real corrugated box weighs ~0.2-0.3 kg, so an arm brushing its wall moves it.
+p = Prop("storage_box", 0.3, kinematic=False, friction=0.8)
 p.box((L, W, t), (0, 0, t / 2), COL["box"], rough=0.9)
 p.box((t, W, H), (L / 2 - t / 2, 0, H / 2), COL["box"], rough=0.9)
 p.box((t, W, H), (-L / 2 + t / 2, 0, H / 2), COL["box"], rough=0.9)
