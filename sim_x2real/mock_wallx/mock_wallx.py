@@ -227,6 +227,8 @@ def script_d1(world):
     floor = TABLE_Z + 0.0045                     # box bottom plate top
     for tape in order:
         w = yield_world()
+        if tape not in w.d.get("objects", {}):        # d1c1 has only the red roll (crashed the mock after it)
+            continue
         p, _ = w.obj(tape)
         arm = side(p)
         # yaw pi/2: fingers close/open along x, where the box interior leaves ~4 cm per side (along y the fingers hit

@@ -211,12 +211,15 @@ def done() -> bool:
 # the table shoved it around: d4c6 (round 8) ended 40 cm away and turned 69 deg, d5t1 turned 11 deg and lost sight
 # of the pink towel. WALLX never drives the base (the bridge sends zero base velocity, return_body off, as the
 # organiser advises), and the real robot is heavy with locked wheels, so the base is held at its first pose.
-HOLD_BASE = os.environ.get("SHIDA_HOLD_BASE", "1") == "1"
-BASE = {"pose": None, "warned": False}
+# SHIDA_HOLD_BASE: "lock" (default) = lock the wheels (very high wheel-joint damping), as the real robot's wheels are
+# locked; "pose" = the first fix, writing the base pose back every step -- the oracle check showed it disturbs the arm
+# (d1c1 scripted: 10/10 without it, 4/10 with it: the carrying hand could not rise over the box wall); "0" = off.
+HOLD_BASE = os.environ.get("SHIDA_HOLD_BASE", "lock")
+BASE = {"pose": None, "warned": False, "locked": False, "n": 0}
 
 
 def hold_base(env) -> None:
-    if not HOLD_BASE:
+    if HOLD_BASE in ("0", "", "off"):
         return
     import torch
     robot = getattr(env, "unwrapped", env).scene["robot"]
@@ -224,7 +227,20 @@ def hold_base(env) -> None:
     p = (p.torch if hasattr(p, "torch") else p)[0:1].clone()
     if BASE["pose"] is None:
         BASE["pose"] = p
-        print(f"[shida_case] hold_base at {[round(float(v), 3) for v in p[0, :3]]}", flush=True)
+        print(f"[shida_case] hold_base ({HOLD_BASE}) at {[round(float(v), 3) for v in p[0, :3]]}", flush=True)
+    if HOLD_BASE == "lock":
+        if not BASE["locked"]:
+            ids = [i for i, n in enumerate(robot.joint_names) if "wheel" in n]
+            if ids:
+                robot.write_joint_damping_to_sim_index(damping=torch.full((1, len(ids)), 1.0e9, device=p.device),
+                                                       joint_ids=ids, env_ids=torch.tensor([0], dtype=torch.int32, device=p.device))
+            BASE["locked"] = True
+            print(f"[shida_case] hold_base: wheels locked {[robot.joint_names[i] for i in ids]}", flush=True)
+        BASE["n"] += 1
+        if BASE["n"] % 300 == 0:
+            drift = float(torch.linalg.norm(p[0, :2] - BASE["pose"][0, :2]))
+            if drift > 0.01:
+                print(f"[shida_case] hold_base: base drifted {drift * 100:.1f} cm with locked wheels", flush=True)
         return
     drift = float(torch.linalg.norm(p[0, :2] - BASE["pose"][0, :2]))
     if drift > 0.01 and not BASE["warned"]:
