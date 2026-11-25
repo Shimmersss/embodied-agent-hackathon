@@ -112,7 +112,9 @@ class StructAgent(SuperAgent):
         self.k = 0                       # index of the current item
         self.runs: dict[str, int] = {}   # consecutive equal answers per key
         self.fix = None                  # active corrective command
-        self.fix_kind = None             # "exclude" (look-alike held / put in) or "clear" (object covered)
+        self.fix_kind = None             # "exclude" (look-alike held / put in), "clear" (object covered), "order"
+        self.fix_colour = None           # the roll a "put it back" correction is about
+        self.ordered = True              # task requires an order (card / "order" in the text): never break it
         self.checked_demo = False
         self.checks = 0
 
@@ -177,6 +179,7 @@ class StructAgent(SuperAgent):
                 seen.add(c)
                 uniq.append(c)
         self.items = [{"c": c, "status": "todo", "tries": 0, "since": 0, "alt": 0} for c in uniq]
+        self.ordered = self.demo == "d3" or bool(bars) or "order" in self.task.lower()
         self.exclude = [c for c in dict.fromkeys(exclude) if c not in seen]
         self.k = 0
         self._save(views, "plan")
@@ -189,7 +192,7 @@ class StructAgent(SuperAgent):
         if not final and self.k < len(self.items):
             qs["cur"] = self._done_question(self.k)
             qs["free"] = f"Is the {self.w(self.items[self.k]['c'])} {d['obj']} free to grasp (nothing lying on top of it)?"
-            if self.demo == "d1":          # WALLX sometimes takes another roll that is needed too: follow it
+            if self.demo == "d1":          # WALLX sometimes takes a roll that comes later: see _apply 3b
                 for j in range(self.k + 1, len(self.items)):
                     if self.items[j]["status"] == "todo":
                         qs[f"holds{j}"] = f"Is a gripper holding the {self.w(self.items[j]['c'])} tape roll?"
@@ -251,9 +254,18 @@ class StructAgent(SuperAgent):
             ap.log(event="item_done", item=self.k, colour=it["c"], chunks=self.chunks)
             self._next()
             return
-        # 3b. D1: WALLX picked up another roll that is still needed -> let it finish that one (box points >> order points)
+        # 3b. D1: WALLX picked up a roll that comes later. Ordered task (the card / the text sets the order): it must go
+        #     back on the table first, the order is never broken. No order required: let WALLX finish that roll.
         for j in range(self.k + 1, len(self.items)):
             if self._streak(f"holds{j}", a.get(f"holds{j}", False)) >= ap.CONFIRM and self.items[j]["status"] == "todo":
+                if self.ordered:
+                    self.fix_colour = self.items[j]["c"]
+                    self.fix, self.fix_kind = f"put the {self.w(self.fix_colour)} tape roll back on the table", "order"
+                    ap.log(event="corrective", command=self.fix, reason="later roll taken out of order")
+                    for key in [x for x in self.runs if x.startswith("holds")]:
+                        self.runs.pop(key)
+                    self.chunks = 0
+                    return
                 ap.log(event="follow_held", was=it["c"], now=self.items[j]["c"])
                 self.items.insert(self.k, self.items.pop(j))
                 for key in [x for x in self.runs if x.startswith("holds")]:
@@ -271,8 +283,8 @@ class StructAgent(SuperAgent):
             elif it["tries"] <= 2:
                 it["alt"] += 1
                 ap.log(event="rephrase", item=self.k, command=self.command())
-            elif self.demo == "d1" and any(x["status"] == "todo" for j, x in enumerate(self.items) if j != self.k):
-                ap.log(event="skip", item=self.k, colour=it["c"])          # box points > order points: do the others
+            elif self.demo == "d1" and not self.ordered and any(x["status"] == "todo" for j, x in enumerate(self.items) if j != self.k):
+                ap.log(event="skip", item=self.k, colour=it["c"])          # no order required: do the others first
                 self.items.append(self.items.pop(self.k))
                 self._next()
             else:
@@ -293,6 +305,12 @@ class StructAgent(SuperAgent):
             if a.get("free", False) or self.chunks >= ITEM_PATIENCE:
                 ap.log(event="corrective_done", reason="free" if a.get("free") else "gave up clearing")
                 self.fix = self.fix_kind = None
+                self.chunks = 0
+        elif self.fix_kind == "order":
+            j = next((i for i, x in enumerate(self.items) if x["c"] == self.fix_colour), None)
+            if j is None or not a.get(f"holds{j}", False) or self.chunks >= ITEM_PATIENCE:
+                ap.log(event="corrective_done", reason="later roll put back" if j is not None and not a.get(f"holds{j}") else "gave up")
+                self.fix = self.fix_kind = self.fix_colour = None
                 self.chunks = 0
         elif self.fix_kind == "exclude":
             if not any(a.get(f"in_{c}") or a.get(f"held_{c}") for c in self.exclude):

@@ -168,10 +168,25 @@ def ans6(ids, n):
     return out
 
 
-ap, a, fake = load({"items": ["red", "black"], "exclude": [], "present": ["red", "black"]}, ans6, ["red", "black"])
-sent = drive(a, D1, 14)
+ap, a, fake = load({"items": ["red", "black"], "exclude": [], "present": ["red", "black"]}, ans6, [])
+sent = drive(a, "Put the red and the black tape rolls into the brown box.", 14)       # no order required
 print("6 follow held:", sent, [(x["c"], x["status"]) for x in a.items])
 assert sent[:3] == ["put the red tape roll into the brown box", "put the black tape roll into the brown box",
                     "put the red tape roll into the brown box"]
 assert a.items[0]["c"] == "black" and a.items[0]["status"] == "done"
+# 7. ordered task (card): a later roll in the gripper must go back on the table; the order is kept, no skipping
+def ans7(ids, n):
+    out = {k: (k == "free" or k.startswith("keep")) for k in ids}
+    if "holds1" in ids and n in (2, 3, 4):
+        out["holds1"] = True
+    return out
+
+
+ap, a, fake = load({"items": ["red", "black"], "exclude": [], "present": ["red", "black"]}, ans7, ["red", "black"])
+sent = drive(a, D1, 40)
+print("7 ordered:", sent)
+assert sent[:3] == ["put the red tape roll into the brown box", "put the black tape roll back on the table",
+                    "put the red tape roll into the brown box"]
+assert [x["c"] for x in a.items] == ["red", "black"] and a.ordered
+assert not any("black tape roll into" in x for x in sent), "never asks for black before red is in"
 print("STRUCT OK")
