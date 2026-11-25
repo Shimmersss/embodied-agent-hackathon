@@ -92,7 +92,7 @@ You get the head camera image (looking down at the table from behind the arms; i
 left and right wrist camera images (each looking along its gripper).
 """ + CAUTION + """
 Reply {"answers": {"<question id>": true|false, ...}, "on_top": {"<colour>": "<colour of what lies on it>" or "none"},
-"seen": "<one sentence>"}"""
+"in_target": ["<colour of every object lying inside the target now, one entry per object>"], "seen": "<one sentence>"}"""
 
 
 def demo_of(task: str) -> str | None:
@@ -215,15 +215,18 @@ class StructAgent(SuperAgent):
             qs[f"in_{c}"] = d["wrong_in_q"].format(c=self.w(c))
         text = (f"Task: {self.task}\nColour names: {HINTS[self.demo]}\nQuestions:\n" +
                 "\n".join(f"- {k}: {q}" for k, q in qs.items()) +
-                "\nAlso fill \"on_top\" for the current object if something lies on it.\nCurrent images:")
+                "\nAlso fill \"on_top\" for the current object if something lies on it, and \"in_target\": the colour "
+                f"of every {d['obj']} lying inside {d['target']} now (an empty list if none).\nCurrent images:")
+        t0 = self.llm.seconds
         out = self.llm.ask_json(CHECK, [{"type": "text", "text": text}] +
                                 self._views(views, ("camera_front", "camera_left", "camera_right")), max_tokens=1500)
         ans = {k: bool((out.get("answers") or {}).get(k)) for k in qs}
+        in_target = [c for c in (norm(self.demo, x) for x in (out.get("in_target") or []) if isinstance(x, str)) if c]
         self.checks += 1
         self._save(views, f"c{self.checks}_k{self.k}")
         ap.log(event="verify", kind="struct", item=self.k, chunk=self.chunks, answers=ans, on_top=out.get("on_top"),
-               seen=out.get("seen"), questions=qs)
-        return {"answers": ans, "on_top": out.get("on_top") or {}, "seen": out.get("seen", "")}
+               in_target=in_target, seen=out.get("seen"), questions=qs, llm_s=round(self.llm.seconds - t0, 1))
+        return {"answers": ans, "on_top": out.get("on_top") or {}, "in_target": in_target, "seen": out.get("seen", "")}
 
     # ------------------------------------------------------------------ decisions
     def _apply(self, views: dict, r: dict):
@@ -237,9 +240,19 @@ class StructAgent(SuperAgent):
                 fix = d["undo_in"].format(c=self.w(c))
             elif fix is None and s_held >= ap.CONFIRM:
                 fix = f"put the {self.w(c)} {d['obj']} back on the table"
+        # 1b. D1: a roll in the box that the ledger does not expect (a look-alike the model calls by another colour,
+        #     or a later roll put in out of order): take it out. The current roll may be on its way in, so it is
+        #     never "extra". Robust to colour-naming slips: it only needs "one roll too many".
+        if fix is None and self.demo == "d1":
+            expected = {x["c"] for x in self.items if x["status"] == "done"}
+            if self.k < len(self.items):
+                expected.add(self.items[self.k]["c"])
+            extra = [c for c in r.get("in_target", []) if c not in expected]
+            if self._streak("extra", bool(extra)) >= ap.CONFIRM:
+                fix = d["undo_in"].format(c=self.w(extra[0]))
         if fix:
             if fix != self.fix:
-                ap.log(event="corrective", command=fix, previous=self.fix, reason="excluded object")
+                ap.log(event="corrective", command=fix, previous=self.fix, reason="excluded / unexpected object in the target")
                 self.fix, self.fix_kind = fix, "exclude"
                 self.chunks = 0
             return
@@ -325,7 +338,11 @@ class StructAgent(SuperAgent):
                 self.fix = self.fix_kind = self.fix_colour = None
                 self.chunks = 0
         elif self.fix_kind == "exclude":
-            if not any(a.get(f"in_{c}") or a.get(f"held_{c}") for c in self.exclude):
+            expected = {x["c"] for x in self.items if x["status"] == "done"}
+            if self.k < len(self.items):
+                expected.add(self.items[self.k]["c"])
+            extra = [c for c in r.get("in_target", []) if c not in expected]
+            if not extra and not any(a.get(f"in_{c}") or a.get(f"held_{c}") for c in self.exclude):
                 ap.log(event="corrective_done", reason="excluded objects clear")
                 self.fix = self.fix_kind = None
                 self.chunks = 0

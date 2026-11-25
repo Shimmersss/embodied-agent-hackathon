@@ -33,7 +33,8 @@ class FakeLLM:
             ids = [ln.split(":")[0].strip("- ").strip() for ln in text.splitlines() if ln.startswith("- ")]
             self.n += 1
             a = self.answer(ids, self.n)
-            return {"answers": {k: v for k, v in a.items() if k != "on_top"}, "on_top": a.get("on_top", {}), "seen": "fake"}
+            return {"answers": {k: v for k, v in a.items() if k not in ("on_top", "in_target")}, "on_top": a.get("on_top", {}),
+                    "in_target": a.get("in_target", []), "seen": "fake"}
         self.systems.append("other:" + system[:30])
         return {"steps": [{"instruction": "x", "done_when": "y"}], "complete": True, "status": "progressing"}
 
@@ -189,4 +190,18 @@ assert sent[:3] == ["put the red tape roll into the brown box", "put the black t
                     "put the red tape roll into the brown box"]
 assert [x["c"] for x in a.items] == ["red", "black"] and a.ordered
 assert not any("black tape roll into" in x for x in sent), "never asks for black before red is in"
+# 8. an unexpected roll in the box (the look-alike, called "yellow" by the model) -> take it out, then go on
+def ans8(ids, n):
+    out = {k: (k == "free" or k.startswith("keep")) for k in ids}
+    out["cur"] = n in (1, 2)                       # black goes in first
+    out["in_target"] = ["black"] + (["pale yellow"] if 4 <= n <= 6 else [])
+    return out
+
+
+ap, a, fake = load({"items": ["black", "purple", "yellow"], "exclude": ["orange"], "present": ["black", "purple", "yellow", "orange"]},
+                   ans8, ["black", "purple", "yellow"])
+sent = drive(a, D1, 24)
+print("8 extra in box:", sent)
+assert "take the earth-yellow tape roll out of the brown box and put it on the table" in sent
+assert sent[-1].startswith("put the light purple tape roll") or sent[-1].startswith("pick up the light purple")
 print("STRUCT OK")
