@@ -335,6 +335,8 @@ def towel_covering(w, items, radius=0.05, z_above=0.04):
     n = towel_nodes(w)
     out = []
     for it in items:
+        if it not in w.d.get("objects", {}):          # d4c1 has only the card box (KeyError crashed the mock)
+            continue
         p, _ = w.obj(it)
         over = (np.linalg.norm(n[:, :2] - p[:2], axis=1) < radius) & (n[:, 2] < p[2] + z_above)
         if over.any():
