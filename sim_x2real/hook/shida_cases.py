@@ -120,13 +120,23 @@ D2_RUBRIC_ALL = [(2.5, "on_plate", "battery", "plate_red"), (2.5, "upright_on_pl
                  (2.5, "on_plate", "card_box", "plate_blue"), (2.5, "on_plate", "tissue", "plate_yellow")]
 
 
+# 2026-11-25: WALLX could not pick up the card box lying flat (1.8 cm high; d2c1 1 success in 17 runs). On site the
+# team will stand it on its long edge, and the sim does the same: 9 cm side left-right (along the table edge),
+# 5.8 cm tall, the 1.8 cm side facing the robot.
+CARD_BOX_UPRIGHT = True
+
+
 def d2_scene(items=None, plates=None, extra=None):
     o = {}
     for p, (x, y) in (plates or PLATES_BACK).items():
         o[p] = obj(f"shida_{p}", x, y, name="plate")
     for it, v in (items if items is not None else ITEMS_FRONT).items():
         x, y, yaw = v[:3]
-        o[it] = obj(f"shida_{it}", x, y, yaw, name=it, **(v[3] if len(v) > 3 else {}))
+        kw = dict(v[3]) if len(v) > 3 else {}
+        if it == "card_box" and CARD_BOX_UPRIGHT:          # roll 90 deg about its 9 cm axis: 5.8 cm side vertical
+            kw.setdefault("rpy", (math.pi / 2, 0.0, yaw))
+            kw.setdefault("z", TZ + 0.029)
+        o[it] = obj(f"shida_{it}", x, y, yaw, name=it, **kw)
     o.update(extra or {})
     return o
 
