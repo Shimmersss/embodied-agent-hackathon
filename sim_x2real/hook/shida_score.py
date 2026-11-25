@@ -69,7 +69,9 @@ def towel_folds(fr, tol=FOLD_TOL, key="towel"):
     """0, 1 or 2 folds in half, judged from where the four corners are and with the towel lying (not held up).
     One fold: the corners meet in two pairs (either direction). Two folds: all four corners meet."""
     n = _towel_nodes(fr, key)
-    if len(n) != TOWEL_NX * TOWEL_NY or (n[:, 2] > TZ + 0.10).any():
+    # d5t1 run 2: a towel crumpled on the FLOOR had its corners in pairs and scored "folded"; only a towel on the
+    # table top or in the box counts (every node above 0.70 m)
+    if len(n) != TOWEL_NX * TOWEL_NY or (n[:, 2] > TZ + 0.10).any() or (n[:, 2] < 0.70).any():
         return 0
     c = _towel_corners(n)[:, :2]
     d = lambda a, b: float(np.linalg.norm(c[a] - c[b]))      # noqa: E731
@@ -83,7 +85,7 @@ def towel_folds(fr, tol=FOLD_TOL, key="towel"):
 def towel_spread(fr, frac=0.9, key="towel"):
     """Flat: all corner-to-corner distances at least frac of the flat towel's, lying on the table."""
     n = _towel_nodes(fr, key)
-    if len(n) != TOWEL_NX * TOWEL_NY or (n[:, 2] > TZ + 0.04).any():
+    if len(n) != TOWEL_NX * TOWEL_NY or (n[:, 2] > TZ + 0.04).any() or (n[:, 2] < 0.70).any():
         return False
     c = _towel_corners(n)[:, :2]
     w, h = TOWEL_FLAT
