@@ -277,4 +277,20 @@ a.items = [{"c": c, "status": st, "tries": 0, "since": 0, "alt": 0} for c, st in
 a.k = 2
 print("12b tower:", a.command())
 assert a.command() == "stack the green cube on top of the red cube"
+# 13. the only object is lost -> never "complete"; when it is seen on the table again it is taken up again
+def ans13(ids, n):
+    out = {k: (k == "free" or k.startswith("keep")) for k in ids}
+    out["here"] = n not in (1, 2)
+    for k in ids:
+        if k.startswith("back"):
+            out[k] = n >= 6
+    return out
+
+
+ans13.sets_here = True
+ap, a, fake = load({"items": ["red"], "exclude": [], "present": ["red"]}, ans13, [])
+sent = drive(a, "Put the red tape roll into the brown box.", 24)
+print("13 lost then back:", sent, [(x["c"], x["status"]) for x in a.items], "done", a.done)
+assert not a.done and "final" not in fake.systems
+assert a.items[0]["status"] == "todo" and sent[-1].endswith("brown box")
 print("STRUCT OK")

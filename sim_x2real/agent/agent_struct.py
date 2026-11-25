@@ -353,6 +353,9 @@ class StructAgent(SuperAgent):
         for i, it in enumerate(self.items):
             if it["status"] == "done":
                 qs[f"keep{i}"] = self._done_question(i)
+            elif it["status"] == "lost":                 # maybe it was only hidden: watch for it coming back
+                name = it["c"] if "cmds" in it else f"{self.w(it['c'])} {d['obj']}"
+                qs[f"back{i}"] = f"Is the {name} on the table top now (visible)?"
         for c in self.exclude:
             qs[f"held_{c}"] = d["held_q"].format(c=c) if "held_q" in d else f"Is a gripper holding a {self.w(c)} {d['obj']}?"
             qs[f"in_{c}"] = d["wrong_in_q"].format(c=self.w(c))
@@ -411,6 +414,14 @@ class StructAgent(SuperAgent):
                 self.history.append({"step": it["c"], "result": "disturbed"})
                 self.chunks = 0
                 break
+        # 2a. a "lost" object is seen on the table again (it was only hidden): take it up again
+        for i, x in enumerate(self.items):
+            if x["status"] == "lost" and self._streak(f"back{i}", a.get(f"back{i}", False)) >= ap.CONFIRM:
+                x["status"], x["tries"] = "todo", 0
+                self.runs.pop(f"back{i}", None)
+                ap.log(event="item_back", item=i, colour=x["c"])
+                self._next()
+                return
         if self.fix or self.k >= len(self.items):
             return
         # 2b. the current object fell off the table / is gone (round 7 d1c3: the yellow roll was pushed to the floor and
@@ -501,6 +512,13 @@ class StructAgent(SuperAgent):
                 self.chunks = 0
 
     def _finish_struct(self, views: dict) -> bool:
+        if any(x["status"] == "lost" for x in self.items):
+            # never declare the task complete with an object missing (d2c1, round 8: the only object fell off, the
+            # empty final check "passed" and the run ended at request 76; on site that closes the session). Keep
+            # watching for the lost object instead.
+            r = self.check(views)
+            self._apply(views, r)
+            return False
         r = self.check(views, final=True)
         a = r["answers"]
         ok = all(v for k, v in a.items() if k.startswith("keep")) and not any(
