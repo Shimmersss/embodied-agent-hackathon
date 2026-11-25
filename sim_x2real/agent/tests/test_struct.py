@@ -33,6 +33,8 @@ class FakeLLM:
             ids = [ln.split(":")[0].strip("- ").strip() for ln in text.splitlines() if ln.startswith("- ")]
             self.n += 1
             a = self.answer(ids, self.n)
+            if "here" in ids and not getattr(self.answer, "sets_here", False):
+                a["here"] = True                       # objects stay on the table unless a test says otherwise
             return {"answers": {k: v for k, v in a.items() if k not in ("on_top", "in_target")}, "on_top": a.get("on_top", {}),
                     "in_target": a.get("in_target", []), "seen": "fake"}
         self.systems.append("other:" + system[:30])
@@ -255,4 +257,24 @@ print("11 D5:", sent)
 assert sent[:4] == ["spread the towel flat on the table", "fold the towel in half", "fold the towel in half again",
                     "put the folded towel into the brown box"]
 assert "parse" not in fake.systems                   # D5 steps come from the task text, no LLM parse
+# 12. the current roll falls off the table (two "not here" answers) -> given up, the next roll in order follows
+def ans12(ids, n):
+    out = {k: (k == "free" or k.startswith("keep")) for k in ids}
+    out["here"] = n not in (2, 3)
+    return out
+
+
+ans12.sets_here = True
+ap, a, fake = load({"items": ["red", "black"], "exclude": [], "present": ["red", "black"]}, ans12, ["red", "black"])
+sent = drive(a, D1, 12)
+print("12 lost roll:", sent, [(x["c"], x["status"]) for x in a.items])
+assert a.items[0]["status"] == "lost" and sent[:2] == ["put the red tape roll into the brown box", "put the black tape roll into the brown box"]
+
+# 12b. D3: a lost middle cube -> the next one goes on the last cube still in the tower
+ap, a, fake = load({"items": ["red", "yellow", "green"], "exclude": [], "present": ["red", "yellow", "green"]}, ans12, ["red", "yellow", "green"])
+a.demo = "d3"
+a.items = [{"c": c, "status": st, "tries": 0, "since": 0, "alt": 0} for c, st in (("red", "done"), ("yellow", "lost"), ("green", "todo"))]
+a.k = 2
+print("12b tower:", a.command())
+assert a.command() == "stack the green cube on top of the red cube"
 print("STRUCT OK")

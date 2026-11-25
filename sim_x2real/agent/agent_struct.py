@@ -236,7 +236,11 @@ class StructAgent(SuperAgent):
         return self.runs[key]
 
     def _below(self, i: int) -> str | None:
-        return self.items[i - 1]["c"] if i > 0 else None
+        """The object the i-th one goes on (D3): the last earlier one that is not lost."""
+        for j in range(i - 1, -1, -1):
+            if self.items[j]["status"] != "lost":
+                return self.items[j]["c"]
+        return None
 
     def command(self) -> str:
         if self.fix:
@@ -338,6 +342,10 @@ class StructAgent(SuperAgent):
             qs["cur"] = self._done_question(self.k)
             if self.demo in ("d1", "d3"):
                 qs["free"] = f"Is the {self.w(self.items[self.k]['c'])} {d['obj']} free to grasp (nothing lying on top of it)?"
+                qs["here"] = (f"Is the {self.w(self.items[self.k]['c'])} {d['obj']} still on the table top (not fallen to the "
+                              f"floor or out of sight)?")
+            elif self.items[self.k].get("kind") == "item":
+                qs["here"] = f"Is the {self.items[self.k]['c']} still on the table top (not fallen to the floor or out of sight)?"
             if self.demo == "d1":          # WALLX sometimes takes a roll that comes later: see _apply 3b
                 for j in range(self.k + 1, len(self.items)):
                     if self.items[j]["status"] == "todo":
@@ -405,8 +413,17 @@ class StructAgent(SuperAgent):
                 break
         if self.fix or self.k >= len(self.items):
             return
-        # 3. the current object is placed: next one
+        # 2b. the current object fell off the table / is gone (round 7 d1c3: the yellow roll was pushed to the floor and
+        #     the agent kept asking for it until time ran out): give it up, carry on with the rest in order
         it = self.items[self.k]
+        if self._streak("gone", "here" in a and not a["here"]) >= ap.CONFIRM:
+            it["status"] = "lost"
+            self.runs.pop("gone", None)
+            ap.log(event="item_lost", item=self.k, colour=it["c"])
+            self.history.append({"step": it["c"], "result": "lost"})
+            self._next()
+            return
+        # 3. the current object is placed: next one
         if self._streak("cur", a.get("cur", False)) >= ap.CONFIRM:
             it["status"] = "done"
             self.runs.pop("cur", None)

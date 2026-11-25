@@ -62,7 +62,17 @@ for d in sys.argv[1:]:
         near = min(tips) if tips else 9
         n_close = sum(1 for k, t in closings if np.linalg.norm(t - np.asarray(F[k]["objs"][n][:3])) < 0.06)
         end = traj[-1]
-        if lift >= 0.03:
+        in_target = False
+        try:
+            sys.path.insert(0, "/home/chase/LZX/shida/hook")
+            import shida_score as sc
+            in_target = ("box" in F[-1]["objs"] and sc.in_box(F[-1], n)) or any(
+                sc.on_plate(F[-1], n, p) for p in F[-1]["objs"] if p.startswith("plate"))
+        except Exception:
+            pass
+        if in_target:
+            cause = "placed"
+        elif lift >= 0.03:
             cause = "dropped / lifted"
         elif push > 0.05:
             cause = "pushed_away"
