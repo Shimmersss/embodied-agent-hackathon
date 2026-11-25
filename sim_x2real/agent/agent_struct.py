@@ -166,8 +166,13 @@ def item_steps(demo: str, move: list, box_side: str | None) -> list:
         steps.append({"c": "towel", "kind": "towel", "first": True,
                       "cmds": ["lift the towel off and leave it on one side of the table",
                                f"lift the towel off and put it on the {side} side of the table"],
-                      "q": ("Is the towel lying off to one side of the table, with every item (battery, tissue pack, "
-                            "playing-card box, red tape roll) fully visible and no part of the towel on any of them?")})
+                      "q": ("Is the towel lying ON THE TABLE TOP off to one side (not on the floor), with every item "
+                            "(battery, tissue pack, playing-card box, red tape roll) fully visible and no part of the towel "
+                            "on any of them?"),
+                      # re-check after done: only what the referee's disturbance changes (round 8 d4c4 flip-flopped
+                      # done <-> reopen four times on the strict done question)
+                      "keep_q": ("Are all the items (battery, tissue pack, playing-card box, red tape roll) still free of "
+                                 "the towel (no part of it lying on any of them)?")})
         for n in move:
             steps.append({"c": n, "kind": "item", "cmds": [f"put the {n} into the brown box", f"pick up the {n} and put it in the brown box"],
                           "q": f"Is the {n} inside the brown box (released, not held)?"})
@@ -261,6 +266,10 @@ class StructAgent(SuperAgent):
             tpl = d["place0"] if self.k == 0 else d["place"]
             return tpl[it["alt"] % len(tpl)].format(c=self.w(it["c"]), p=self.w(self._below(self.k)))
         return d["place"][it["alt"] % len(d["place"])].format(c=self.w(it["c"]))
+
+    def _keep_question(self, i: int) -> str:
+        """Re-check of a finished step: its own keep question if it has one, else the done question."""
+        return self.items[i].get("keep_q") or self._done_question(i)
 
     def _done_question(self, i: int) -> str:
         if "q" in self.items[i]:
@@ -369,7 +378,7 @@ class StructAgent(SuperAgent):
                         qs[f"holds{j}"] = f"Is a gripper holding the {self.w(self.items[j]['c'])} tape roll?"
         for i, it in enumerate(self.items):
             if it["status"] == "done":
-                qs[f"keep{i}"] = self._done_question(i)
+                qs[f"keep{i}"] = self._keep_question(i)
             elif it["status"] == "lost":                 # maybe it was only hidden: watch for it coming back
                 name = it["c"] if "cmds" in it else f"{self.w(it['c'])} {d['obj']}"
                 qs[f"back{i}"] = f"Is the {name} on the table top now (visible)?"
