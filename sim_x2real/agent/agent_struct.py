@@ -324,6 +324,12 @@ class StructAgent(SuperAgent):
                     if n and n not in ("hand towel",) and n not in move and "towel" != n:
                         move.append(n)
             exclude = [x for x in dict.fromkeys(norm_obj(e) for e in out.get("exclude", [])) if x]
+            low = self.task.lower()
+            if "only" in low or "other item" in low or "anything else" in low:     # every object not to move is watched
+                names = ("battery", "drink bottle", "playing-card box", "tissue pack") if self.demo == "d2" else \
+                    ("battery", "tissue pack", "playing-card box", "red tape roll")
+                moved = {m["object"] if isinstance(m, dict) else m for m in move}
+                exclude = list(dict.fromkeys(exclude + [n for n in names if n not in moved]))
             self.items = [dict(st, status="todo", tries=0, since=0, alt=0) for st in item_steps(self.demo, move, box_side)]
         else:
             self.items = [dict(st, status="todo", tries=0, since=0, alt=0) for st in d5_steps(self.task)]
