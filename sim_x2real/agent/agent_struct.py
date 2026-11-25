@@ -28,6 +28,11 @@ from agent_super import SuperAgent
 from card import read_card
 
 ITEM_PATIENCE = int(os.environ.get("AGENT_ITEM_PATIENCE", "90"))   # chunks per wording before trying another way
+# Tasks without an order (D2, D4 items): round 8 d2c3 spent all 260 requests on the first object (the lying bottle) -
+# 90 chunks per wording and a skip only on the 3rd try never fit. Easiest objects first, 40 chunks per wording, skip
+# after one rewording, so every object gets a turn.
+ITEM_PATIENCE_FREE = int(os.environ.get("AGENT_ITEM_PATIENCE_FREE", "40"))
+EASY_FIRST = ["battery", "tissue pack", "red tape roll", "playing-card box", "drink bottle"]
 # v1.1 (2026-11-25, after the first runs): the words the agent says for a colour. In super's good D1 runs DeepSeek
 # said "ochre" / "earth yellow" / "light purple"; struct's plain "yellow" / "purple" never got a roll in (d1c3, d1b3).
 # "earth-yellow" is the organiser's name (土黄) for that roll.
@@ -330,6 +335,8 @@ class StructAgent(SuperAgent):
                     ("battery", "tissue pack", "playing-card box", "red tape roll")
                 moved = {m["object"] if isinstance(m, dict) else m for m in move}
                 exclude = list(dict.fromkeys(exclude + [n for n in names if n not in moved]))
+            key = lambda m: EASY_FIRST.index(m["object"] if isinstance(m, dict) else m) if (m["object"] if isinstance(m, dict) else m) in EASY_FIRST else 9   # noqa: E731
+            move = sorted(move, key=key)
             self.items = [dict(st, status="todo", tries=0, since=0, alt=0) for st in item_steps(self.demo, move, box_side)]
         else:
             self.items = [dict(st, status="todo", tries=0, since=0, alt=0) for st in d5_steps(self.task)]
@@ -468,13 +475,14 @@ class StructAgent(SuperAgent):
                 self.chunks = 0
                 return
         # 4. no progress for a while: clear what lies on it, then another wording, then (D1 only) come back later
-        if self.chunks >= ITEM_PATIENCE * (1 + it["tries"]):
+        free = not self.ordered and not it.get("first")
+        if self.chunks >= (ITEM_PATIENCE_FREE if free else ITEM_PATIENCE) * (1 + it["tries"]):
             it["tries"] += 1
             top = norm(self.demo, (r["on_top"] or {}).get(it["c"], "none") or "none")
             if not a.get("free", True) and top and top != it["c"]:
                 self.fix, self.fix_kind = d["clear_top"].format(top=self.w(top), c=self.w(it["c"])), "clear"
                 ap.log(event="corrective", command=self.fix, reason="covered")
-            elif it["tries"] <= 2:
+            elif it["tries"] <= (1 if free else 2):
                 it["alt"] += 1
                 ap.log(event="rephrase", item=self.k, command=self.command())
             elif (self.demo in ("d1", "d2") or it.get("kind") == "item") and not self.ordered and not it.get("first") \

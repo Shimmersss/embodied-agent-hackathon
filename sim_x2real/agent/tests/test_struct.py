@@ -224,7 +224,7 @@ ap, a, fake = load({"move": [{"object": "small black battery", "plate": "red"}, 
                     "exclude": ["marker pen"], "box_side": None}, ans9, [])
 sent = drive(a, D2T, 40)
 print("9 D2:", sent)
-assert a.demo == "d2" and [x["c"] for x in a.items] == ["battery", "drink bottle", "playing-card box", "tissue pack"]
+assert a.demo == "d2" and [x["c"] for x in a.items] == ["battery", "tissue pack", "playing-card box", "drink bottle"]   # easiest first
 assert sent[0] == "put the battery onto the red plate"
 assert "put the drink bottle upright onto the blue plate" in sent and "put the marker pen back on the table" in sent
 assert all(len(x.split()) <= 12 for x in sent if x != ap.HOME)
