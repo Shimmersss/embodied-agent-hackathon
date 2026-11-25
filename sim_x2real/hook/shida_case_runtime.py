@@ -237,18 +237,33 @@ def _anchor(robot, p) -> None:
     k, c = m * w * w, 2 * z * w * m
     I = m * 0.09                                       # ~ m * (0.3 m)^2 about z
     kr, cr = I * w * w, 2 * z * w * I
+    Ip = m * 0.5                                       # roll / pitch: tall robot, COM ~0.7 m up
+    kp, cp = Ip * w * w, 2 * z * w * Ip
     v = robot.data.root_lin_vel_w
     v = (v.torch if hasattr(v, "torch") else v)[0]
     om = robot.data.root_ang_vel_w
     om = (om.torch if hasattr(om, "torch") else om)[0]
-    q0, q = BASE["pose"][0, 3:7], p[0, 3:7]            # x, y, z, w
-    yaw = lambda q: math.atan2(2 * (float(q[3]) * float(q[2]) + float(q[0]) * float(q[1])),   # noqa: E731
-                               1 - 2 * (float(q[1]) ** 2 + float(q[2]) ** 2))
-    dyaw = (yaw(q) - yaw(q0) + math.pi) % (2 * math.pi) - math.pi
+    # orientation error as a rotation vector, world frame: q_err = q * q0^-1 (quaternions x, y, z, w)
+    x1, y1, z1, w1 = [float(v_) for v_ in p[0, 3:7]]
+    x0, y0, z0, w0 = [float(v_) for v_ in BASE["pose"][0, 3:7]]
+    x0, y0, z0 = -x0, -y0, -z0                         # q0^-1
+    ew = w1 * w0 - x1 * x0 - y1 * y0 - z1 * z0
+    ex = w1 * x0 + x1 * w0 + y1 * z0 - z1 * y0
+    ey = w1 * y0 - x1 * z0 + y1 * w0 + z1 * x0
+    ez = w1 * z0 + x1 * y0 - y1 * x0 + z1 * w0
+    if ew < 0:
+        ew, ex, ey, ez = -ew, -ex, -ey, -ez
+    ang = 2 * math.atan2(math.sqrt(ex * ex + ey * ey + ez * ez), ew)
+    sn = math.sqrt(ex * ex + ey * ey + ez * ez) or 1.0
+    e = [ang * ex / sn, ang * ey / sn, ang * ez / sn]
     f = torch.zeros((1, 1, 3), device=p.device)
     t = torch.zeros((1, 1, 3), device=p.device)
     f[0, 0, :2] = -k * (p[0, :2] - BASE["pose"][0, :2]) - c * v[:2]
-    t[0, 0, 2] = -kr * dyaw - cr * float(om[2])
+    # d1c3 oracle: with the wheels locked the top-heavy robot tipped over the wheels (roll -98 deg) when the arm
+    # pushed on the box -- the real robot's heavy base keeps it upright: roll and pitch are held too
+    t[0, 0, 0] = -kp * e[0] - cp * float(om[0])
+    t[0, 0, 1] = -kp * e[1] - cp * float(om[1])
+    t[0, 0, 2] = -kr * e[2] - cr * float(om[2])
     robot.permanent_wrench_composer.set_forces_and_torques_index(
         forces=f, torques=t, body_ids=[0], env_ids=torch.tensor([0], dtype=torch.int32, device=p.device), is_global=True)
 
