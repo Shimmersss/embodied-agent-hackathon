@@ -91,7 +91,12 @@ SYNONYMS = {
     "d1": [("orange", "orange"), ("black", "black"), ("dark grey", "black"), ("purple", "purple"), ("violet", "purple"),
            ("lavender", "purple"), ("lilac", "purple"), ("ochre", "yellow"), ("earth", "yellow"), ("beige", "yellow"),
            ("tan", "yellow"), ("straw", "yellow"), ("khaki", "yellow"), ("mustard", "yellow"), ("cream", "yellow"),
-           ("yellow", "yellow"), ("red", "red"), ("pink", "red"), ("crimson", "red"), ("magenta", "red")],
+           ("yellow", "yellow"), ("gold", "yellow"), ("amber", "yellow"), ("red", "red"), ("pink", "red"),
+           ("crimson", "red"), ("magenta", "red"), ("maroon", "red"), ("burgundy", "red"), ("wine", "red"),
+           ("brick", "red"), ("scarlet", "red"),
+           # printed card photo (2026-11-25): the dark purple bar was read "dark blue / indigo" once and dropped;
+           # D1 has no blue roll, so blue words mean the purple one
+           ("indigo", "purple"), ("navy", "purple"), ("blue", "purple"), ("plum", "purple")],
     "d3": [("orange", "orange"), ("yellow", "yellow"), ("green", "green"), ("lime", "green"), ("blue", "blue"),
            ("cyan", "blue"), ("sky", "blue"), ("azure", "blue"), ("red", "red"), ("crimson", "red"), ("pink", "red")],
 }
@@ -254,6 +259,11 @@ def demo_of(task: str) -> str | None:
 
 def norm(demo: str, word: str) -> str | None:
     w = str(word).lower()
+    if demo == "d1":
+        # the colour named FIRST wins: "very dark purple (almost black)" is the purple bar, not a second black one
+        # (the printed card's purple is very dark). Ties at one position keep the list order.
+        hits = [(w.find(k), n, c) for n, (k, c) in enumerate(SYNONYMS["d1"]) if k in w]
+        return min(hits)[2] if hits else None
     for k, c in SYNONYMS.get(demo, []):       # D2 / D4 / D5 steps are not colours
         if k in w:
             return c
@@ -339,16 +349,32 @@ class StructAgent(SuperAgent):
             except Exception as exc:
                 card = {"found": False, "error": repr(exc)}
             ap.log(event="card", **card)
-        bars = [norm(self.demo, b) for b in (card or {}).get("bars", [])] if card and card.get("found") else []
+        raw_bars = list((card or {}).get("bars", [])) if card and card.get("found") else []
+        bars = [norm(self.demo, b) for b in raw_bars]
         text = f"Task: {self.task}\n"
         if bars:
-            text += f"Colour card, top to bottom (read from a zoomed crop, reliable): {bars}\n"
+            shown = [b or f"{r} (map it to one of the colour words)" for b, r in zip(bars, raw_bars)]
+            text += f"Colour card, top to bottom (read from a zoomed crop, reliable): {shown}\n"
         text += "Head camera image:"
         out = self.llm.ask_json(PARSE.format(colours=", ".join(d["colours"]), obj=d["obj"], hints=HINTS[self.demo]),
                                 [{"type": "text", "text": text}] + self._views(views, ("camera_front",)), max_tokens=3000)
         items = [c for c in (norm(self.demo, x) for x in out.get("items", [])) if c]
         present = [c for c in (norm(self.demo, x) for x in out.get("present", [])) if c]
         exclude = [c for c in (norm(self.demo, x) for x in out.get("exclude", [])) if c]
+        if "card" in self.task.lower():          # a colour read twice: the later bar is unknown, not a duplicate roll
+            bars = [b if b not in bars[:i] else None for i, b in enumerate(bars)]
+        if None in bars and "card" in self.task.lower():
+            # a bar whose colour word maps to none of ours must not be dropped: its roll would then be excluded as a
+            # look-alike. Fill it from the rolls on the table no other bar claims, else from the LLM's own order.
+            missing = [c for c in dict.fromkeys(present) if c not in bars]
+            holes = [i for i, b in enumerate(bars) if b is None]
+            before = list(bars)
+            if len(holes) == len(missing):
+                for i, c in zip(holes, missing):
+                    bars[i] = c
+            elif len(items) == len(bars) and all(b is None or b == it for b, it in zip(bars, items)):
+                bars = list(items)
+            ap.log(event="card_fill", raw=raw_bars, before=before, after=bars, present=present, llm_items=items)
         if bars and "card" in self.task.lower():          # the card decides the order; code checks the LLM
             if items != [b for b in bars if b]:
                 ap.log(event="parse_fix", llm_items=items, card=bars)

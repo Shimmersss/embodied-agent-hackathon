@@ -355,4 +355,13 @@ ap, a, fake = load({}, ans14c, ["white", "pink"])
 sent = drive(a, D5TWO, 16)
 print("14c D5 towel lost:", sent, [(x["c"], x["status"]) for x in a.items])
 assert [x["status"] for x in a.items[:4]] == ["done", "lost", "lost", "lost"] and sent[2] == "spread the pink towel flat on the table"
+# 15. printed tape card (photo test 2026-11-25): a bar whose word maps to none of our colours, or that repeats a
+#     colour, is filled from the roll on the table no other bar claims -- never dropped (its roll would be excluded)
+P15 = {"items": ["red", "black", "yellow", "purple"], "exclude": [], "present": ["red", "black", "yellow", "purple"]}
+ans15 = lambda ids, n: {k: k.startswith("keep") or k == "free" for k in ids}   # noqa: E731
+for bars in (["dark red", "black", "ochre", "aubergine"], ["deep red", "black", "earth yellow", "black-ish purple"]):
+    ap, a, fake = load(P15, ans15, bars)
+    sent = drive(a, D1, 3)
+    print("15 card", bars, "->", [x["c"] for x in a.items], "exclude", a.exclude)
+    assert [x["c"] for x in a.items] == ["red", "black", "yellow", "purple"] and "purple" not in a.exclude
 print("STRUCT OK")
