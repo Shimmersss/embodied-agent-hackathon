@@ -160,10 +160,14 @@ def item_steps(demo: str, move: list, box_side: str | None) -> list:
             steps.append({"c": n, "kind": "item", "cmds": cmds, "q": q})
     elif demo == "d4":
         side = "right" if box_side == "left" else "left"          # leave the towel away from the box
+        # round 8 d4c2: our "... put it on the right side of the table" moved the towel 10 cm; the organiser's own words
+        # (super sent them in round 7) cleared it in all four runs -> the organiser's phrase first. The done question
+        # follows the scoring (no towel part on any item), "on the right side" was judged done while it still covered.
         steps.append({"c": "towel", "kind": "towel", "first": True,
-                      "cmds": [f"lift the towel off and put it on the {side} side of the table",
-                               f"pick up the towel and move it to the {side} side of the table"],
-                      "q": f"Is the towel lying on the {side} side of the table, with none of the items under it?"})
+                      "cmds": ["lift the towel off and leave it on one side of the table",
+                               f"lift the towel off and put it on the {side} side of the table"],
+                      "q": ("Is the towel lying off to one side of the table, with every item (battery, tissue pack, "
+                            "playing-card box, red tape roll) fully visible and no part of the towel on any of them?")})
         for n in move:
             steps.append({"c": n, "kind": "item", "cmds": [f"put the {n} into the brown box", f"pick up the {n} and put it in the brown box"],
                           "q": f"Is the {n} inside the brown box (released, not held)?"})

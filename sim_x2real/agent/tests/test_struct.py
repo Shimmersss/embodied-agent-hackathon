@@ -245,9 +245,9 @@ def ans10(ids, n):
 ap, a, fake = load({"move": ["battery", "tissue pack", "playing-card box", "red tape roll"], "exclude": [], "box_side": "left"}, ans10, [])
 sent = drive(a, D4T, 40)
 print("10 D4:", sent)
-assert sent[0] == "lift the towel off and put it on the right side of the table"
+assert sent[0] == "lift the towel off and leave it on one side of the table"
 assert sent[1] == "put the battery into the brown box"
-assert sent.count("lift the towel off and put it on the right side of the table") == 2, "towel step reopened after the referee"
+assert sent.count("lift the towel off and leave it on one side of the table") == 2, "towel step reopened after the referee"
 
 # 11. D5: spread -> fold -> fold again -> into the box, strictly in that order
 D5T = "Spread the towel flat, fold it in half twice, then put the folded towel into the brown box."
