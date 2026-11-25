@@ -233,12 +233,15 @@ def _anchor(robot, p) -> None:
             print(f"[shida_case] hold_base: mass unknown ({exc!r}), using 60 kg", flush=True)
             BASE["m"] = 60.0
         print(f"[shida_case] hold_base: anchor on, robot mass {BASE['m']:.1f} kg", flush=True)
-    m, w, z = BASE["m"], 20.0, 0.7                    # 12 rad/s left 1.8 cm / 2.8 deg (d1c1 oracle); 30 Hz: w*dt 0.67
+    # the wrench is set once per 30 Hz env step and held over 4 physics substeps: explicit, so keep w*dt and
+    # c*dt/I well inside the stable range. 20 rad/s with roll/pitch blew up (NaN, d1c3 oracle).
+    m, w, z = BASE["m"], 15.0, 0.7
     k, c = m * w * w, 2 * z * w * m
     I = m * 0.09                                       # ~ m * (0.3 m)^2 about z
     kr, cr = I * w * w, 2 * z * w * I
     Ip = m * 0.5                                       # roll / pitch: tall robot, COM ~0.7 m up
-    kp, cp = Ip * w * w, 2 * z * w * Ip
+    wp_ = 8.0                                          # roll / pitch: softer, the true inertia is unknown
+    kp, cp = Ip * wp_ * wp_, 2 * z * wp_ * Ip
     v = robot.data.root_lin_vel_w
     v = (v.torch if hasattr(v, "torch") else v)[0]
     om = robot.data.root_ang_vel_w
@@ -264,6 +267,10 @@ def _anchor(robot, p) -> None:
     t[0, 0, 0] = -kp * e[0] - cp * float(om[0])
     t[0, 0, 1] = -kp * e[1] - cp * float(om[1])
     t[0, 0, 2] = -kr * e[2] - cr * float(om[2])
+    if not (torch.isfinite(f).all() and torch.isfinite(t).all()):
+        return                                         # never feed PhysX a non-finite wrench
+    f.clamp_(-3000.0, 3000.0)
+    t.clamp_(-3000.0, 3000.0)
     robot.permanent_wrench_composer.set_forces_and_torques_index(
         forces=f, torques=t, body_ids=[0], env_ids=torch.tensor([0], dtype=torch.int32, device=p.device), is_global=True)
 
