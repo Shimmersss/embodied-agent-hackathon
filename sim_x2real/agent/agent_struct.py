@@ -18,14 +18,20 @@ Other Demos fall back to the super agent.
 """
 from __future__ import annotations
 
+import base64
+import io
 import json
 import os
 import re
 import time
 
+from PIL import Image
+
 import agent_proxy as ap
 from agent_super import SuperAgent
+import card as card_mod
 from card import read_card
+from deepseek import image_part
 
 ITEM_PATIENCE = int(os.environ.get("AGENT_ITEM_PATIENCE", "90"))   # chunks per wording before trying another way
 # Tasks without an order (D2, D4 items): round 8 d2c3 spent all 260 requests on the first object (the lying bottle) -
@@ -408,7 +414,7 @@ class StructAgent(SuperAgent):
         """The two towels' order from the card (white bar = white on white paper). Reader first; when it does not
         give both colours, one direct question on the card crop / head image; last resort: the order of the photos
         in the team's design (white, pink)."""
-        bars = []
+        bars, card = [], {}
         if views.get("camera_front"):
             try:
                 card = read_card(self.llm, views["camera_front"], os.path.join(ap.STATE_DIR, "frames", "card_crop.jpg"))
@@ -417,16 +423,27 @@ class StructAgent(SuperAgent):
             ap.log(event="card", **card)
             bars = [c for c in (d5_colour(b) for b in (card.get("bars") or [])) if c]
         order = list(dict.fromkeys(bars))
-        if len(order) == 1:                       # only the pink bar seen: the blank half is the white bar
+        if len(order) < 2:
+            # d5t1: the reader found the card (box) but read no bars (small, a pale pink bar and a white one on white
+            # paper). Ask the one thing that matters on a zoomed crop of where it found the card.
+            parts = self._views(views, ("camera_front",))
+            box = next((t.get("box") for t in (card.get("tries") or []) if t.get("box")), None)
+            if box and views.get("camera_front"):
+                try:
+                    img = Image.open(io.BytesIO(base64.b64decode(views["camera_front"]))).convert("RGB")
+                    crop = card_mod._zoom(img, card_mod._around(box, img.width, img.height, 1.6))
+                    crop.save(os.path.join(ap.STATE_DIR, "frames", "card_crop_d5.jpg"))
+                    parts = [image_part(card_mod._b64(crop))]
+                except Exception as exc:
+                    ap.log(event="card_d5_crop_error", error=repr(exc))
             out = self.llm.ask_json(
                 "You read colour-order cards. Reply with JSON only.",
-                [{"type": "text", "text": "The paper card on the table has two equal horizontal bars: one pink, one "
+                [{"type": "text", "text": "The small paper card on the table has two equal horizontal bars: one pink, one "
                   "white (white on white paper, so it looks like a blank half). The top of the image is the far edge "
                   "of the table = the top of the card. Is the pink bar the TOP half or the BOTTOM half of the card? "
-                  "Reply {\"pink\": \"top|bottom\", \"confidence\": \"high|medium|low\"}."}]
-                + self._views(views, ("camera_front",)), max_tokens=800)
+                  "Reply {\"pink\": \"top|bottom\", \"confidence\": \"high|medium|low\"}."}] + parts, max_tokens=800)
             order = ["pink", "white"] if str(out.get("pink", "")).lower().startswith("top") else ["white", "pink"]
-            ap.log(event="card_d5_fallback", answer=out, order=order)
+            ap.log(event="card_d5_fallback", answer=out, order=order, read=bars, zoomed=bool(box))
         if sorted(order) != ["pink", "white"]:
             ap.log(event="card_d5_default", read=bars)
             order = ["white", "pink"]

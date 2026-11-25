@@ -335,6 +335,14 @@ fake.ask_json = lambda system, content, **kw: {"pink": "top", "confidence": "hig
 sent = drive(a, D5TWO, 6)
 print("14b D5 pink bar only:", sent)
 assert sent[0] == "spread the pink towel flat on the table"
+# 14b2. d5t1: the reader read no bar at all -> the same question decides (no silent default)
+ap, a, fake = load({}, ans14, [])
+orig = fake.ask_json
+fake.ask_json = lambda system, content, **kw: {"pink": "top", "confidence": "medium"} \
+    if "Is the pink bar the TOP half" in (content[0]["text"] if isinstance(content, list) else "") else orig(system, content, **kw)
+sent = drive(a, D5TWO, 6)
+print("14b2 D5 no bar read:", sent)
+assert sent[0] == "spread the pink towel flat on the table"
 # 14c. the white towel falls to the floor during its fold: its remaining steps are given up, the pink towel follows
 def ans14c(ids, n):
     out = {**{k: k.startswith("keep") for k in ids}, "cur": n in (1, 2)}

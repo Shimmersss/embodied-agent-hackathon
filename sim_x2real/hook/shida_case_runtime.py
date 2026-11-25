@@ -215,11 +215,20 @@ ASSIST_R = float(os.environ.get("SHIDA_TOWEL_ASSIST_R", "0.04"))
 ASSIST_ON = os.environ.get("SHIDA_TOWEL_ASSIST", "1") == "1"
 
 
+def _zfold3(s_, a, b):
+    """Z-fold of a coordinate s_ in [0, L] into three layers with hinges at a and b: (position, layer)."""
+    import torch
+    pos = torch.where(s_ <= a + 1e-4, s_, torch.where(s_ <= b + 1e-4, 2 * a - s_, s_ - 2 * (b - a)))
+    layer = torch.where(s_ <= a + 1e-4, 0.0, torch.where(s_ <= b + 1e-4, 1.0, 2.0))
+    return pos, layer
+
+
 def towel_start_shape(towels: dict) -> None:
     """Two-towel D5 cases: a towel whose case entry has "shape": "zfold" starts "crumpled", laid out at the first step
-    as a Z-fold in three along its 0.40 m side (layers 0.14 / 0.14 / 0.12 m, 6 mm apart: a 30 x 14 cm pile centred
-    where it was spawned). Done on the flat towel so that its FEM rest shape stays flat (it can be spread again).
-    The corners do not meet in pairs (12 cm apart), so the start never counts as folded."""
+    as a Z-fold in three along BOTH sides (y: 0.14 / 0.14 / 0.12 m, x: 0.10 / 0.10 / 0.10 m; nine layers 5 mm apart):
+    a 10 x 14 cm lump centred where it was spawned. (d5t1 first try, y only: a flat 14 x 30 cm strip that looked
+    already folded.) Done on the flat towel, so its FEM rest shape stays flat (it can be spread again). The corners
+    end 10-12 cm apart, never in pairs, so the start never counts as folded."""
     import torch
     for k, towel in towels.items():
         if (CASE["objects"][k] or {}).get("shape") != "zfold" or k in ASSIST["shaped"]:
@@ -227,17 +236,20 @@ def towel_start_shape(towels: dict) -> None:
         p = towel.data.nodal_pos_w
         pos = (p.torch if hasattr(p, "torch") else p)[0].clone()
         c = pos.mean(dim=0)
-        s_ = (pos[:, 1] - c[1]) + 0.20                       # 0 .. 0.40 along the towel's y side (yaw 0 assumed)
-        y2 = torch.where(s_ <= 0.14 + 1e-4, s_, torch.where(s_ <= 0.28 + 1e-4, 0.28 - s_, s_ - 0.28))
-        layer = torch.where(s_ <= 0.14 + 1e-4, 0.0, torch.where(s_ <= 0.28 + 1e-4, 1.0, 2.0))
+        sy = (pos[:, 1] - c[1]) + 0.20                       # 0 .. 0.40 along y (yaw 0 assumed)
+        sx = (pos[:, 0] - c[0]) + 0.15                       # 0 .. 0.30 along x
+        y2, ly = _zfold3(sy, 0.14, 0.28)
+        x2, lx = _zfold3(sx, 0.10, 0.20)
         pos[:, 1] = c[1] + y2 - 0.07
-        pos[:, 2] = shida_cases.TZ + 0.003 + 0.006 * layer
+        pos[:, 0] = c[0] + x2 - 0.05
+        ly = torch.where(lx == 1.0, 2.0 - ly, ly)            # the middle x segment is turned over: its y layers flip
+        pos[:, 2] = shida_cases.TZ + 0.003 + 0.005 * (3 * lx + ly)
         dev = pos.device
         ids = torch.tensor([0], dtype=torch.int32, device=dev)
         towel.write_nodal_pos_to_sim_index(pos[None].contiguous(), env_ids=ids)
         towel.write_nodal_velocity_to_sim_index(torch.zeros_like(pos)[None].contiguous(), env_ids=ids)
         ASSIST["shaped"].add(k)
-        print(f"[shida_case] towel_start_shape {k}: Z-fold pile at {[round(float(v), 3) for v in c[:2]]}", flush=True)
+        print(f"[shida_case] towel_start_shape {k}: Z-fold lump at {[round(float(v), 3) for v in c[:2]]}", flush=True)
 
 
 def towel_assist(env) -> None:
