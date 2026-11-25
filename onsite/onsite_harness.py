@@ -68,7 +68,7 @@ def b64(image) -> str:
 class OnsiteAgent:
     """Adapter: public_v2 observation -> agent_proxy.Agent, without blocking the robot on DeepSeek."""
 
-    def __init__(self, agent_module, fast_wait: float = 1.0):
+    def __init__(self, agent_module, fast_wait: float = 0.1):
         self.ap = agent_module
         self.fast_wait = fast_wait
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
@@ -237,7 +237,7 @@ async def main():
     parser.add_argument("--port", type=int, default=8001)
     parser.add_argument("--passthrough", action="store_true", help="relay only (direct WALLX baseline)")
     parser.add_argument("--variant", default="task", choices=["struct", "super", "vla", "task", "hybrid", "local", "base", "direct"])
-    parser.add_argument("--fast-wait", type=float, default=1.0, help="s to wait for the agent before relaying")
+    parser.add_argument("--fast-wait", type=float, default=0.1, help="s to wait for the agent before relaying (decisions without an LLM call take ms; the robot must not idle while DeepSeek thinks)")
     parser.add_argument("--run-dir", default=str(HERE / "runs" / time.strftime("%Y%m%d_%H%M%S")))
     args = parser.parse_args()
     headers_file = os.environ.get("WALLX_HEADERS_FILE")
