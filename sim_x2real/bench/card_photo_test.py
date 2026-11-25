@@ -29,6 +29,7 @@ REP = int(sys.argv[3]) if len(sys.argv) > 3 else 3
 os.makedirs(OUT, exist_ok=True)
 LLM = DeepSeek("deepseek-flash")
 TRUTH = ["red", "black", "yellow", "purple"]
+WORDS = st.DEMOS["d1"]["colours"]          # broad colour words, as the agent passes them
 CARD = Image.open(os.path.join(PHOTOS, "胶带颜色顺序.jpg")).convert("RGB")
 TAPES = {"tape_red.jpg": "red", "tape_black.jpg": "black", "tape_dirty_yellow.jpg": "yellow", "tape_purple.jpg": "purple"}
 
@@ -50,7 +51,7 @@ for k in range(REP):
     pad = Image.new("RGB", (CARD.width + 120, CARD.height + 120), (70, 120, 70))
     pad.paste(CARD, (60, 60))
     crop = card_mod._zoom(pad, (0, 0, pad.width, pad.height))
-    out = card_mod._read(LLM, crop)
+    out = card_mod._read(LLM, crop, WORDS)
     got = mapped(out.get("bars"))
     ok = got == TRUTH
     res["T1"].append({"llm_bars": out.get("bars"), "agent": got, "agree": out.get("agree"), "ok": ok})
@@ -64,7 +65,7 @@ for w, place in ((70, (1000, 80)), (100, (180, 120)), (140, (980, 300))):
     scene.paste(CARD.resize((w, h)), place)
     scene.save(os.path.join(OUT, f"T2_{w}px.jpg"))
     for k in range(REP):
-        out = card_mod.read_card(LLM, b64(scene), None)
+        out = card_mod.read_card(LLM, b64(scene), None, colours=WORDS)
         got = mapped(out.get("bars"))
         ok = bool(out.get("found")) and got == TRUTH
         res["T2"].append({"card_px": [w, h], "found": out.get("found"), "via": out.get("via"), "llm_bars": out.get("bars"),
@@ -78,7 +79,7 @@ for i, f in enumerate(TAPES):
 scene.paste(CARD.resize((140, int(140 * CARD.height / CARD.width * 0.6))), (1000, 120))
 scene.save(os.path.join(OUT, "T3_scene.jpg"))
 for k in range(REP):
-    c = card_mod.read_card(LLM, b64(scene), None)
+    c = card_mod.read_card(LLM, b64(scene), None, colours=WORDS)
     order = mapped(c.get("bars"))
     d = st.DEMOS["d1"]
     p = LLM.ask_json(st.PARSE.format(colours=", ".join(d["colours"]), obj=d["obj"], hints=st.HINTS["d1"]),

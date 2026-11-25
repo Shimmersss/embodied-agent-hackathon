@@ -57,7 +57,7 @@ def load(parse, answer, card_bars):
     import agent_struct
     importlib.reload(agent_struct)
     agent_proxy.Agent._save = lambda self, views, tag: None
-    agent_struct.read_card = lambda llm, img, path=None: {"found": bool(card_bars), "bars": card_bars}
+    agent_struct.read_card = lambda llm, img, path=None, **kw: {"found": bool(card_bars), "bars": card_bars}
     fake = FakeLLM(parse, answer)
     agent_proxy.DeepSeek = lambda *a, **k: fake
     return agent_proxy, agent_proxy.make_agent(), fake

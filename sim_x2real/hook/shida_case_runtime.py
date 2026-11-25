@@ -330,9 +330,9 @@ def towel_assist(env) -> None:
             ASSIST[arm] = None
             ASSIST["closed_at"][arm] = -1
             continue
-        if ASSIST["closed_at"][arm] < 0:
+        if ASSIST["closed_at"][arm] == -1:
             ASSIST["closed_at"][arm] = ASSIST["steps"]
-        if ASSIST[arm] is None and ASSIST["steps"] - ASSIST["closed_at"][arm] < 60:   # only right after closing
+        if ASSIST[arm] is None and ASSIST["closed_at"][arm] >= 0 and ASSIST["steps"] - ASSIST["closed_at"][arm] < 60:   # only right after closing
             best = None
             for k in keys:
                 d = torch.linalg.norm(pos[k] - mid, dim=1)
@@ -345,6 +345,19 @@ def towel_assist(env) -> None:
                 print(f"[shida_case] towel_assist grab {arm} {k} nodes {len(idx)} at {[round(float(x), 3) for x in mid]}", flush=True)
         if ASSIST[arm] is not None:
             k, idx, off = ASSIST[arm]
+            # d5t1 rerun: the held corner, pinned to the fingertips (infinite force), pulled the towel THROUGH the
+            # table top as the hand went down in front of it; a real towel slides over the edge or slips out of the
+            # fingers. Cloth starting to pass under the top inside its footprint: let go and put it back on top.
+            p_ = pos[k]
+            inside = (p_[:, 0] > 0.31) & (p_[:, 0] < 1.15) & (p_[:, 1].abs() < 0.70)
+            through = inside & (p_[:, 2] < shida_cases.TZ - 0.005) & (p_[:, 2] > shida_cases.TZ - 0.10)
+            if bool(through.any()):
+                p_[through, 2] = shida_cases.TZ + 0.003
+                held.setdefault(k, []).append(torch.nonzero(through).flatten())   # written back, velocity zeroed
+                print(f"[shida_case] towel_assist release {arm} {k}: {int(through.sum())} nodes passing through the table", flush=True)
+                ASSIST[arm] = None
+                ASSIST["closed_at"][arm] = -2               # no re-grab until this gripper has opened again
+                continue
             new = mid + off
             over = (new[:, 0] > 0.30) & (new[:, 0] < 1.15) & (new[:, 1].abs() < 0.70)     # above the table top
             new[:, 2] = torch.where(over, torch.clamp(new[:, 2], min=shida_cases.TZ + 0.002), new[:, 2])

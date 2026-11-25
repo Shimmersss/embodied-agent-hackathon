@@ -207,25 +207,29 @@ def d5_steps(task: str, order: list | None = None) -> list:
     steps = []
     for col in (order or [None]):
         t = f"{col} towel" if col else "towel"
+        # questions only (WALLX gets the short name): d5t1 rerun, the pink towel alone on the table was judged "the
+        # white towel lying flat" -- both are pale; say which one and how to tell them apart
+        tq = {"white": "white towel (the paler cream / ivory one, NOT the peach-pink one)",
+              "pink": "pink towel (the peach / salmon-pink one, NOT the paler cream-white one)"}.get(col, t)
         tag = f"{col} " if col else ""
         if col or "spread" in low or "flat" in low or "unfold" in low:
-            steps.append({"c": tag + "spread", "kind": "towel", "towel": col,
+            steps.append({"c": tag + "spread", "kind": "towel", "towel": col, "tq": tq,
                           "cmds": [f"spread the {t} flat on the table", f"unfold the {t} and lay it flat"],
-                          "q": f"Is the {t} lying flat and fully spread out on the table (no corner folded over)?",
-                          "undo_q": f"Has the {t} clearly been crumpled up again (no longer spread out or folded)?"})
-        steps.append({"c": tag + "fold1", "kind": "towel", "towel": col,
+                          "q": f"Is the {tq} lying flat and fully spread out on the table (no corner folded over)?",
+                          "undo_q": f"Has the {tq} clearly been crumpled up again (no longer spread out or folded)?"})
+        steps.append({"c": tag + "fold1", "kind": "towel", "towel": col, "tq": tq,
                       "cmds": [f"fold the {t} in half", f"fold the {t} in half once"],
-                      "q": f"Is the {t} folded in half (two layers, about half its flat size), lying on the table or in the box?",
-                      "undo_q": f"Has the {t} clearly been opened out again (no longer folded in half)?"})
-        steps.append({"c": tag + "fold2", "kind": "towel", "towel": col,
+                      "q": f"Is the {tq} folded in half (two layers, about half its flat size), lying on the table or in the box?",
+                      "undo_q": f"Has the {tq} clearly been opened out again (no longer folded in half)?"})
+        steps.append({"c": tag + "fold2", "kind": "towel", "towel": col, "tq": tq,
                       "cmds": [f"fold the {t} in half again", f"fold the folded {t} in half once more"],
-                      "q": f"Is the {t} folded in half twice (about a quarter of its flat size), lying on the table or in the box?",
-                      "undo_q": f"Has the {t} clearly been opened out again (no longer folded in quarters)?"})
+                      "q": f"Is the {tq} folded in half twice (about a quarter of its flat size), lying on the table or in the box?",
+                      "undo_q": f"Has the {tq} clearly been opened out again (no longer folded in quarters)?"})
         if col or "box" in low:
-            steps.append({"c": tag + "box", "kind": "towel", "towel": col,
+            steps.append({"c": tag + "box", "kind": "towel", "towel": col, "tq": tq,
                           "cmds": [f"put the folded {t} into the brown box", f"pick up the folded {t} and put it in the brown box"],
-                          "q": f"Is the folded {t} inside the brown box (released, not held)?",
-                          "undo_q": f"Is the {t} now lying on the table or the floor, outside the brown box?"})
+                          "q": f"Is the folded {tq} inside the brown box (released, not held)?",
+                          "undo_q": f"Is the {tq} now lying on the table or the floor, outside the brown box?"})
     return steps
 
 
@@ -343,9 +347,10 @@ class StructAgent(SuperAgent):
             return self.parse_steps(views)
         d = self._d()
         card = None
+        card_words = d["colours"]
         if "card" in self.task.lower() and views.get("camera_front"):
             try:
-                card = read_card(self.llm, views["camera_front"], os.path.join(ap.STATE_DIR, "frames", "card_crop.jpg"))
+                card = read_card(self.llm, views["camera_front"], os.path.join(ap.STATE_DIR, "frames", "card_crop.jpg"), colours=card_words)
             except Exception as exc:
                 card = {"found": False, "error": repr(exc)}
             ap.log(event="card", **card)
@@ -441,9 +446,10 @@ class StructAgent(SuperAgent):
         give both colours, one direct question on the card crop / head image; last resort: the order of the photos
         in the team's design (white, pink)."""
         bars, card = [], {}
+        card_words = ["white", "pink"]
         if views.get("camera_front"):
             try:
-                card = read_card(self.llm, views["camera_front"], os.path.join(ap.STATE_DIR, "frames", "card_crop.jpg"))
+                card = read_card(self.llm, views["camera_front"], os.path.join(ap.STATE_DIR, "frames", "card_crop.jpg"), colours=card_words)
             except Exception as exc:
                 card = {"found": False, "error": repr(exc)}
             ap.log(event="card", **card)
@@ -487,7 +493,7 @@ class StructAgent(SuperAgent):
             elif self.items[self.k].get("kind") == "item":
                 qs["here"] = f"Is the {self.items[self.k]['c']} still on the table top (not fallen to the floor or out of sight)?"
             elif self.demo == "d5" and self.items[self.k].get("towel"):     # round 8 d5c1: the towel fell to the floor
-                t = f"{self.items[self.k]['towel']} towel"
+                t = self.items[self.k].get("tq") or f"{self.items[self.k]['towel']} towel"
                 qs["here"] = f"Is the {t} on the table top, in the brown box or held by a gripper (not on the floor)?"
             if self.demo == "d1":          # WALLX sometimes takes a roll that comes later: see _apply 3b
                 for j in range(self.k + 1, len(self.items)):
@@ -500,7 +506,7 @@ class StructAgent(SuperAgent):
                 else:
                     qs[f"keep{i}"] = self._keep_question(i)
             elif it["status"] == "lost":                 # maybe it was only hidden: watch for it coming back
-                name = f"{it['towel']} towel" if it.get("towel") else it["c"] if "cmds" in it else f"{self.w(it['c'])} {d['obj']}"
+                name = (it.get("tq") or f"{it['towel']} towel") if it.get("towel") else it["c"] if "cmds" in it else f"{self.w(it['c'])} {d['obj']}"
                 q = f"Is the {name} on the table top now (visible)?"
                 if q not in qs.values():                 # D5: one question per towel, not per step
                     qs[f"back{i}"] = q

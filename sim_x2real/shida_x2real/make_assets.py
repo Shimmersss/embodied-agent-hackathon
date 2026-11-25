@@ -270,9 +270,11 @@ TOWEL_X, TOWEL_Y, TOWEL_D = 0.30, 0.40, 0.02       # organiser's advice: 400 x 3
 NX, NY = int(round(TOWEL_X / TOWEL_D)) + 1, int(round(TOWEL_Y / TOWEL_D)) + 1
 
 
-# from photos/towel_white.jpg, towel_pink.jpg; the pink is darker than the photo's pixels: (0.98, 0.80, 0.72)
-# rendered as beige in the sim (d5t1 first try)
-WHITE_TOWEL, PINK_TOWEL = (0.96, 0.94, 0.86), (0.93, 0.66, 0.60)
+# From photos/towel_white.jpg (sRGB 249, 224, 182) and towel_pink.jpg (245, 207, 167), converted to LINEAR for the
+# shader: the sRGB numbers used as linear rendered both towels near-grey and alike (pink 209,196,185 vs white
+# 204,205,197 in the head camera; DeepSeek took the pink towel for the white one in the d5t1 rerun). The real towels
+# are close too, so the sim keeps them close, as on site.
+WHITE_TOWEL, PINK_TOWEL = (0.947, 0.745, 0.468), (0.913, 0.624, 0.386)
 
 
 def towel(name, fold=0.0, color=WHITE_TOWEL):
