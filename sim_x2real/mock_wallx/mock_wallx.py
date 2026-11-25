@@ -703,7 +703,91 @@ def make_atomic_script(ctrl, inst):
     return gen
 
 
-SCRIPTS = {"d1": script_d1, "d2": script_d2, "d3": script_d3, "d4": script_d4, "pick_test": script_pick_test, "reach": script_reach}
+# ----------------------------------------------------------------------------- D5 oracle (2026-11-25)
+# Scripted folding with privileged towel nodes, to prove the D5 scene can be solved in the sim (towel physics, grasp
+# assist, scoring) before WALLX is judged on it. Not a model of how WALLX should move.
+def towel_nodes_k(w, key="towel"):
+    return np.asarray(w.d.get("deformables", {}).get(key, {}).get("nodes") or [], dtype=float).reshape(-1, 3)
+
+
+def _pinch_z(n, p):
+    near = n[np.linalg.norm(n[:, :2] - p[:2], axis=1) < 0.025]
+    cz = float(np.median(near[:, 2])) if len(near) else TABLE_Z
+    return TABLE_Z + 0.013 if cz < TABLE_Z + 0.008 else cz + 0.007
+
+
+def towel_fold(w, key, axis, label):
+    """Fold in half: pinch two points on the low edge of `axis` (x: the near edge, y: the -y edge), carry them over
+    and lay them on the opposite edge."""
+    n = towel_nodes_k(w, key)
+    if len(n) == 0:
+        log(event="no_towel_state", key=key)
+        return
+    x0, x1, y0, y1 = n[:, 0].min(), n[:, 0].max(), n[:, 1].min(), n[:, 1].max()
+    if axis == "x":
+        yaw = math.pi / 2
+        pl, pr = np.array([x0 + 0.02, y1 - 0.04, 0.0]), np.array([x0 + 0.02, y0 + 0.04, 0.0])
+        dl, dr = np.array([x1 - 0.01, pl[1], 0.0]), np.array([x1 - 0.01, pr[1], 0.0])
+    else:
+        yaw = 0.0
+        pl, pr = np.array([x1 - 0.03, y0 + 0.02, 0.0]), np.array([x0 + 0.03, y0 + 0.02, 0.0])
+        dl, dr = np.array([pl[0], y1 - 0.01, 0.0]), np.array([pr[0], y1 - 0.01, 0.0])
+    pl[2], pr[2] = _pinch_z(n, pl), _pinch_z(n, pr)
+    top = float(n[:, 2].max())
+    dl[2] = dr[2] = top + 0.03
+    Rg = topdown(yaw)
+    both = lambda a, b, g: {"left": (a, Rg, g), "right": (b, Rg, g)}   # noqa: E731
+    log(event="d5_fold", key=key, axis=axis, pinch=[pl.round(3).tolist(), pr.round(3).tolist()], to=[dl.round(3).tolist(), dr.round(3).tolist()])
+    yield Step(f"both: above {label}", both(up(pl, 0.10), up(pr, 0.10), 0.45), tol=0.02)
+    yield Step(f"both: down to {label}", both(pl, pr, 0.45), tol=0.008, dwell=1, vmax=0.10)
+    yield Step(f"both: pinch {label}", both(pl, pr, 0.0), tol=0.02, dwell=4)
+    yield Step(f"both: lift {label}", both(up(pl, 0.10), up(pr, 0.10), 0.0), tol=0.02, vmax=0.06)
+    mid = lambda a, b: (a + b) / 2 + [0, 0, 0.12]     # noqa: E731
+    yield Step(f"both: carry {label} over", both(mid(pl, dl), mid(pr, dr), 0.0), tol=0.02, vmax=0.06)
+    yield Step(f"both: lay {label}", both(dl, dr, 0.0), tol=0.015, vmax=0.06)
+    yield Step(f"both: release {label}", both(dl, dr, 1.0), tol=0.03, dwell=2)
+    yield Step(f"both: clear of {label}", both(up(dl, 0.08), up(dr, 0.08), 1.0), tol=0.03)
+
+
+def towel_to_box(w, key, label):
+    n = towel_nodes_k(w, key)
+    bp, byaw = box_pose(w)
+    x0, x1 = n[:, 0].min(), n[:, 0].max()
+    yc = float(np.median(n[:, 1]))
+    pl, pr = np.array([x1 - 0.02, yc + 0.03, 0.0]), np.array([x0 + 0.02, yc - 0.03, 0.0])
+    pl[2], pr[2] = _pinch_z(n, pl), _pinch_z(n, pr)
+    Rg = topdown(0.0)
+    both = lambda a, b, g: {"left": (a, Rg, g), "right": (b, Rg, g)}   # noqa: E731
+    half = (pl - pr) / 2
+    cl, cr = bp + half, bp - half
+    cl[2] = cr[2] = TABLE_Z + 0.16
+    log(event="d5_box", key=key, pinch=[pl.round(3).tolist(), pr.round(3).tolist()], box=bp.round(3).tolist())
+    yield Step(f"both: above {label}", both(up(pl, 0.10), up(pr, 0.10), 0.45), tol=0.02)
+    yield Step(f"both: down to {label}", both(pl, pr, 0.45), tol=0.008, dwell=1, vmax=0.10)
+    yield Step(f"both: pinch {label}", both(pl, pr, 0.0), tol=0.02, dwell=4)
+    yield Step(f"both: lift {label}", both(up(pl, 0.14), up(pr, 0.14), 0.0), tol=0.02, vmax=0.06)
+    yield Step(f"both: over the box ({label})", both(cl, cr, 0.0), tol=0.02, vmax=0.06)
+    yield Step(f"both: lower into the box ({label})", both(cl - [0, 0, 0.07], cr - [0, 0, 0.07], 0.0), tol=0.02, vmax=0.05)
+    yield Step(f"both: release in the box ({label})", both(cl - [0, 0, 0.07], cr - [0, 0, 0.07], 1.0), tol=0.03, dwell=2)
+    yield Step(f"both: out of the box ({label})", both(cl + [0, 0, 0.05], cr + [0, 0, 0.05], 1.0), tol=0.03)
+
+
+def script_d5(world):
+    """Single flat towel (d5c1 / d5c2): fold over x, fold over y, (box). Two crumpled towels: not yet scripted."""
+    yield Step("let towel settle", home_targets(), tol=0.05, dwell=3)
+    inst = os.environ.get("SHIDA_D5_INSTR", "box")
+    for key in ("towel",):
+        yield from towel_fold(yield_world(), key, "x", f"{key} fold 1")
+        yield Step("both arms home", home_targets(), tol=0.03, dwell=2)
+        yield from towel_fold(yield_world(), key, "y", f"{key} fold 2")
+        yield Step("both arms home", home_targets(), tol=0.03, dwell=2)
+        if "box" in inst:
+            yield from towel_to_box(yield_world(), key, f"{key} into box")
+    yield Step("both arms home", home_targets(), tol=0.02, dwell=2)
+
+
+SCRIPTS = {"d1": script_d1, "d2": script_d2, "d3": script_d3, "d4": script_d4, "d5": script_d5,
+           "pick_test": script_pick_test, "reach": script_reach}
 _LATEST = {"world": None}
 
 
@@ -716,6 +800,8 @@ def pick_script(instruction):
     forced = os.environ.get("SHIDA_TASK")
     if forced:
         return forced
+    if "towel" in s and "fold" in s:
+        return "d5"
     if "towel" in s:
         return "d4"
     if "cube" in s or "stack" in s:

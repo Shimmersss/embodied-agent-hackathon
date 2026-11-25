@@ -21,7 +21,7 @@ if [ "${SHIDA_BACKEND:-mock}" = real ]; then      # real WALLX public API throug
   WALLX_LOG=${AGENT_DIR:-/home/chase/LZX/shida/state/agent$SFX}/wallx_log.jsonl \
     nohup x2real/.venv/ps/bin/python shida/mock_wallx/real_wallx.py $MK > logs/mock$SFX.log 2>&1 & echo $! > logs/mock$SFX.pid
 else
-SHIDA_CASE=${SHIDA_CASE:-} SHIDA_MOCK_MODE=atomic SHIDA_FAIL_RATE=${SHIDA_FAIL_RATE:-0} SHIDA_FAIL_SEED=${SHIDA_FAIL_SEED:-0} \
+SHIDA_CASE=${SHIDA_CASE:-} SHIDA_MOCK_MODE=${SHIDA_MOCK_MODE:-atomic} SHIDA_FAIL_RATE=${SHIDA_FAIL_RATE:-0} SHIDA_FAIL_SEED=${SHIDA_FAIL_SEED:-0} \
   nohup x2real/.venv/ps/bin/python shida/mock_wallx/mock_wallx.py $MK > logs/mock$SFX.log 2>&1 & echo $! > logs/mock$SFX.pid
 fi
 sleep 2
