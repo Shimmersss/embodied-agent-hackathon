@@ -203,7 +203,10 @@ p.box((L, t, H), (0, -W / 2 + t / 2, H / 2), COL["box"], rough=0.9)
 p.save()
 
 # ---------------------------------------------------------------- D2 items
-p = Prop("bottle", 0.02, friction=0.9)           # small drink bottle 14 cm, origin at bottom centre
+# small drink bottle 14 cm, origin at bottom centre. Mass 0.02 -> 0.10 kg (2026-11-25): at 20 g the bottle was thrown up
+# to 73 cm and off the table (97-214 cm) whenever the stiff arm touched it (d2c2/d2c3/d2c6) - a contact-solver
+# artefact of a very light body; 100 g (a little water in it) is in line with the card box / battery.
+p = Prop("bottle", 0.10, friction=0.9)
 p.cyl(0.025, 0.07, (0, 0, 0.035), (0.95, 0.95, 0.93))
 p.cyl(0.0255, 0.024, (0, 0, 0.045), (0.30, 0.62, 0.32), collide=False)
 p.cyl(0.021, 0.036, (0, 0, 0.088), (0.95, 0.95, 0.93))
