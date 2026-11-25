@@ -248,11 +248,19 @@ ROW_L = {"tissue": (0.37, -0.10, math.pi / 2), "battery": (0.38, -0.03, 0.0), "c
 D4_INSTR_ALL = "Lift the towel off and leave it on one side of the table, then put all four uncovered items into the brown box."
 
 
+# D4 keeps the card box FLAT under the towel: tried upright on 2026-11-25 (d4c3_x7upright-check) - the falling towel
+# tipped the standing box ~43 deg within 15 s and slid off the items (towel_clear scored with no robot action).
+D4_CARD_BOX_UPRIGHT = False
+
+
 def d4_scene(items, box=D4_BOX, towel="shida_towel", extra=None):
+    """D4_CARD_BOX_UPRIGHT: the card box stands on its long edge (5.8 cm tall, 9 cm side along its yaw) and the towel
+    starts 7 cm above the table instead of 5 cm."""
     o = {"box": box}
     for it, (x, y, yaw) in items.items():
-        o[it] = obj(f"shida_{it}", x, y, yaw, name=it)
-    o["towel"] = obj(towel, TOWEL[0], TOWEL[1], 0.0, z=TZ + 0.05, name="card")
+        kw = {"rpy": (math.pi / 2, 0.0, yaw), "z": TZ + 0.029} if it == "card_box" and D4_CARD_BOX_UPRIGHT else {}
+        o[it] = obj(f"shida_{it}", x, y, yaw, name=it, **kw)
+    o["towel"] = obj(towel, TOWEL[0], TOWEL[1], 0.0, z=TZ + (0.07 if D4_CARD_BOX_UPRIGHT else 0.05), name="card")
     o.update(extra or {})
     return o
 
@@ -289,6 +297,37 @@ CASES["d4c6"] = {
     "objects": d4_scene(ROW_L, extra={"hand_towel": obj("shida_hand_towel", 0.66, 0.30, 0.0, name="hand_towel")}),
     "dark": True,
     "rubric": [(3.5, "towel_clear_side", D4_ITEMS), (5, "in_box_each", D4_ITEMS), (1.5, "unmoved", ["hand_towel"])],
+}
+
+# ------------------------------------------------------------------------------------------------ D5 (simplified)
+# The organiser's D5: crumpled towels -> spread flat -> fold in half twice -> into the box, several towels in the order
+# of a colour card (we have not read the full D5 case table). Simplified here with ONE towel (the D4 FEM towel,
+# 0.30 x 0.40 m, within the organiser's 400 x 300 mm advice) and the D4 towel grasp assist; folds are judged from the
+# corners with the organiser's 30 mm tolerance (shida_score.towel_folds). Several towels / the card come later.
+TOWEL_D5 = (0.46, 0.0)        # as near as the table edge allows (x 0.31-0.61): the far edge is at the reach limit
+
+
+def d5_scene(towel="shida_towel", box=True):
+    o = {"box": D4_BOX} if box else {}
+    o["towel"] = obj(towel, TOWEL_D5[0], TOWEL_D5[1], 0.0, z=TZ + 0.05, name="card")
+    return o
+
+
+CASES["d5c1"] = {
+    "instr": "Fold the towel in half twice.",
+    "objects": d5_scene(box=False),
+    "rubric": [(5, "towel_fold1", None), (5, "towel_fold2", None)],
+}
+CASES["d5c2"] = {
+    "instr": "Fold the towel in half twice, then put the folded towel into the brown box.",
+    "objects": d5_scene(),
+    "rubric": [(3, "towel_fold1", None), (3, "towel_fold2", None), (4, "towel_folded_in_box", None)],
+}
+CASES["d5c3"] = {      # not flat at the start: one corner folded back (the D4 c4 towel)
+    "instr": "Spread the towel flat, fold it in half twice, then put the folded towel into the brown box.",
+    "objects": d5_scene(towel="shida_towel_folded"),
+    "rubric": [(2, "towel_spread", None), (2.5, "towel_fold1", None), (2.5, "towel_fold2", None),
+               (3, "towel_folded_in_box", None)],
 }
 
 # ------------------------------------------------------------------------------------------------ B-board-like variants

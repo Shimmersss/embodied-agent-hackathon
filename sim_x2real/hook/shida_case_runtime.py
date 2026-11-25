@@ -133,7 +133,7 @@ def _referee(env, F):
             t0 = np.asarray(STATE["towel0"], dtype=float)
             flat = t0.copy()
             flat[:, 0] += dis["shift_x"]
-            flat[:, 2] = shida_cases.TZ + 0.06
+            flat[:, 2] = shida_cases.TZ + (0.07 if getattr(shida_cases, "D4_CARD_BOX_UPRIGHT", False) else 0.06)   # above a standing box
             towel = env.unwrapped.scene["towel"]
             dev = "cuda:0"
             ids = torch.tensor([0], dtype=torch.int32, device=dev)

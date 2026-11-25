@@ -48,6 +48,61 @@ def in_box(fr, n):
     return abs(lx) <= BOX_L / 2 - 0.01 and abs(ly) <= BOX_W / 2 - 0.01 and d[2] < BOX_H + 0.005
 
 
+# ---------------------------------------------------------------- D5 towel folding (2026-11-25)
+# towel nodes: grid of TOWEL_NX (along x, 0.30 m) x TOWEL_NY (along y, 0.40 m), node index = j * NX + i
+TOWEL_NX, TOWEL_NY = 16, 21
+TOWEL_FLAT = (0.30, 0.40)
+FOLD_TOL = 0.03        # organiser: each fold's edges may be off by at most 30 mm
+
+
+def _towel_nodes(fr):
+    return np.asarray(fr.get("towel") or [], dtype=float).reshape(-1, 3)
+
+
+def _towel_corners(n):
+    nx, ny = TOWEL_NX, TOWEL_NY
+    return n[[0, nx - 1, (ny - 1) * nx, ny * nx - 1], :]     # (i0,j0) (i15,j0) (i0,j20) (i15,j20)
+
+
+def towel_folds(fr, tol=FOLD_TOL):
+    """0, 1 or 2 folds in half, judged from where the four corners are and with the towel lying (not held up).
+    One fold: the corners meet in two pairs (either direction). Two folds: all four corners meet."""
+    n = _towel_nodes(fr)
+    if len(n) != TOWEL_NX * TOWEL_NY or (n[:, 2] > TZ + 0.10).any():
+        return 0
+    c = _towel_corners(n)[:, :2]
+    d = lambda a, b: float(np.linalg.norm(c[a] - c[b]))      # noqa: E731
+    if float(np.linalg.norm(c - c.mean(axis=0), axis=1).max()) <= tol:
+        return 2
+    if (d(0, 1) <= tol and d(2, 3) <= tol) or (d(0, 2) <= tol and d(1, 3) <= tol):
+        return 1
+    return 0
+
+
+def towel_spread(fr, frac=0.9):
+    """Flat: all corner-to-corner distances at least frac of the flat towel's, lying on the table."""
+    n = _towel_nodes(fr)
+    if len(n) != TOWEL_NX * TOWEL_NY or (n[:, 2] > TZ + 0.04).any():
+        return False
+    c = _towel_corners(n)[:, :2]
+    w, h = TOWEL_FLAT
+    want = {(0, 1): w, (2, 3): w, (0, 2): h, (1, 3): h, (0, 3): math.hypot(w, h), (1, 2): math.hypot(w, h)}
+    return all(np.linalg.norm(c[a] - c[b]) >= frac * L for (a, b), L in want.items())
+
+
+def towel_in_box(fr, share=0.85):
+    n = _towel_nodes(fr)
+    if len(n) == 0 or "box" not in fr["objs"]:
+        return False
+    b = fr["objs"]["box"]
+    d = n - np.asarray(b[:3])
+    yaw = _yaw(b[3:])
+    lx = math.cos(yaw) * d[:, 0] + math.sin(yaw) * d[:, 1]
+    ly = -math.sin(yaw) * d[:, 0] + math.cos(yaw) * d[:, 1]
+    inside = (np.abs(lx) <= BOX_L / 2) & (np.abs(ly) <= BOX_W / 2) & (d[:, 2] < BOX_H + 0.03)
+    return float(inside.mean()) >= share
+
+
 def on_plate(fr, n, plate, r=0.07):
     p, q = _p(fr, n), _p(fr, plate)
     return float(np.linalg.norm(p[:2] - q[:2])) <= r and q[2] - 0.005 <= p[2] <= q[2] + 0.10
@@ -187,6 +242,14 @@ def score(case: dict, F: list) -> dict:
             seq = case["disturb"]["order"]
             if d is not None:
                 got = pts if all(layer_ok(F[d], c, k, seq[k - 1] if k else None) for k, c in enumerate(seq[:args[0]])) else 0
+        elif kind == "towel_fold1":
+            got = pts if towel_folds(last) >= 1 else 0
+        elif kind == "towel_fold2":
+            got = pts if towel_folds(last) >= 2 else 0
+        elif kind == "towel_spread":
+            got = pts if any(towel_spread(fr) for fr in F[SETTLE:]) else 0
+        elif kind == "towel_folded_in_box":
+            got = pts if towel_folds(last) >= 2 and towel_in_box(last) else 0
         elif kind == "towel_two_corners":
             got = pts if any(_two_corner_lift(fr) for fr in F) else 0
         elif kind == "towel_clear":
