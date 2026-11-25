@@ -235,10 +235,10 @@ st10 = {"covered_again": False}
 
 
 def ans10(ids, n):
-    out = {k: k.startswith("keep") for k in ids}
+    out = {k: k.startswith("keep") for k in ids}   # undo* -> False: nothing undone
     out["cur"] = n in (1, 2, 5, 6, 9, 10)
     if 7 <= n <= 8:
-        out["keep0"] = False                       # referee put the towel back
+        out["undo0"] = True                        # referee put the towel back
     return out
 
 
@@ -248,6 +248,20 @@ print("10 D4:", sent)
 assert sent[0] == D4T, sent[0]
 assert sent[1] == "put the battery into the brown box"
 assert sent.count(D4T) == 2, "towel step reopened after the referee"
+# 10b. round 8 d4c6: one unsure look (a cautious "no" to a "still fine?" question used to count) must not reopen it;
+#      the towel step is re-checked by asking for the problem, and one "yes" is not enough either
+def ans10b(ids, n):
+    out = {k: k.startswith("keep") for k in ids}
+    out["cur"] = n in (1, 2, 5, 6, 9, 10)
+    if n == 7:
+        out["undo0"] = True
+    return out
+
+
+ap, a, fake = load({"move": ["battery", "tissue pack", "playing-card box", "red tape roll"], "exclude": [], "box_side": "left"}, ans10b, [])
+sent = drive(a, D4T, 40)
+print("10b D4 one unsure look:", sent)
+assert sent.count(D4T) == 1
 
 # 11. D5: spread -> fold -> fold again -> into the box, strictly in that order
 D5T = "Spread the towel flat, fold it in half twice, then put the folded towel into the brown box."
@@ -311,8 +325,8 @@ print("14 D5 two towels:", sent)
 assert sent[:8] == ["spread the white towel flat on the table", "fold the white towel in half", "fold the white towel in half again",
                     "put the folded white towel into the brown box", "spread the pink towel flat on the table",
                     "fold the pink towel in half", "fold the pink towel in half again", "put the folded pink towel into the brown box"], sent
-later = [ids for ids in asked if "keep1" in ids]
-assert later and all("keep0" not in ids for ids in later), "spread re-checked after the fold"
+later = [ids for ids in asked if "undo1" in ids]
+assert later and all("undo0" not in ids for ids in later), "spread re-checked after the fold"
 # 14b. the reader sees only the pink bar (white on white paper): one direct question decides; pink on top -> pink first
 ap, a, fake = load({}, ans14, ["pink"])
 orig = fake.ask_json

@@ -172,13 +172,17 @@ def item_steps(demo: str, move: list, box_side: str | None, task: str = "") -> l
             f"lift the towel off and put it on the {side} side of the table"]
         steps.append({"c": "towel", "kind": "towel", "first": True,
                       "cmds": cmds,
-                      "q": ("Is the towel lying ON THE TABLE TOP off to one side (not on the floor), with every item "
-                            "(battery, tissue pack, playing-card box, red tape roll) fully visible and no part of the towel "
-                            "on any of them?"),
+                      # round 8 d4c6: "off to one side" was judged "no" for a crumpled towel next to (not on) the
+                      # items, which the scoring counts as clear -> the question follows the scoring.
+                      "q": ("Is the towel lying on the table top (not on the floor), with every item (battery, tissue "
+                            "pack, playing-card box, red tape roll) fully visible and no part of the towel on any of them?"),
                       # re-check after done: only what the referee's disturbance changes (round 8 d4c4 flip-flopped
                       # done <-> reopen four times on the strict done question)
-                      "keep_q": ("Are all the items (battery, tissue pack, playing-card box, red tape roll) still free of "
-                                 "the towel (no part of it lying on any of them)?")})
+                      # round 8 d4c6: asked as "still free?", a towel lying NEAR the items got two cautious "no"s
+                      # and the done towel step reopened for the rest of the run (items never moved). Asked as the
+                      # problem, the caution rule ("yes only when sure") now protects finished work.
+                      "undo_q": ("Is part of the towel now lying ON TOP of one of the items (battery, tissue pack, "
+                                 "playing-card box, red tape roll), covering it?")})
         for n in move:
             steps.append({"c": n, "kind": "item", "cmds": [f"put the {n} into the brown box", f"pick up the {n} and put it in the brown box"],
                           "q": f"Is the {n} inside the brown box (released, not held)?"})
@@ -197,21 +201,20 @@ def d5_steps(task: str, order: list | None = None) -> list:
             steps.append({"c": tag + "spread", "kind": "towel", "towel": col,
                           "cmds": [f"spread the {t} flat on the table", f"unfold the {t} and lay it flat"],
                           "q": f"Is the {t} lying flat and fully spread out on the table (no corner folded over)?",
-                          "keep_q": f"Is the {t} still spread out or neatly folded (not crumpled up again)?"})
+                          "undo_q": f"Has the {t} clearly been crumpled up again (no longer spread out or folded)?"})
         steps.append({"c": tag + "fold1", "kind": "towel", "towel": col,
                       "cmds": [f"fold the {t} in half", f"fold the {t} in half once"],
                       "q": f"Is the {t} folded in half (two layers, about half its flat size), lying on the table or in the box?",
-                      "keep_q": f"Is the {t} still folded at least in half (on the table or in the box), not opened out again?"})
+                      "undo_q": f"Has the {t} clearly been opened out again (no longer folded in half)?"})
         steps.append({"c": tag + "fold2", "kind": "towel", "towel": col,
                       "cmds": [f"fold the {t} in half again", f"fold the folded {t} in half once more"],
                       "q": f"Is the {t} folded in half twice (about a quarter of its flat size), lying on the table or in the box?",
-                      "keep_q": f"Is the {t} still folded in quarters (on the table or in the box), not opened out again?"})
+                      "undo_q": f"Has the {t} clearly been opened out again (no longer folded in quarters)?"})
         if col or "box" in low:
             steps.append({"c": tag + "box", "kind": "towel", "towel": col,
                           "cmds": [f"put the folded {t} into the brown box", f"pick up the folded {t} and put it in the brown box"],
                           "q": f"Is the folded {t} inside the brown box (released, not held)?",
-                          "keep_q": (f"Is the {t} still in the brown box (it may be under the other towel), not lying "
-                                     f"on the table or the floor?")})
+                          "undo_q": f"Is the {t} now lying on the table or the floor, outside the brown box?"})
     return steps
 
 
@@ -306,7 +309,8 @@ class StructAgent(SuperAgent):
                                          for x in self.items[i + 1:])
 
     def _keep_question(self, i: int) -> str:
-        """Re-check of a finished step: its own keep question if it has one, else the done question."""
+        """Re-check of a finished step (yes = still fine): its own keep question if it has one, else the done question.
+        Steps with an "undo_q" are re-checked with that instead (yes = undone), see check()."""
         return self.items[i].get("keep_q") or self._done_question(i)
 
     def _done_question(self, i: int) -> str:
@@ -448,7 +452,10 @@ class StructAgent(SuperAgent):
                         qs[f"holds{j}"] = f"Is a gripper holding the {self.w(self.items[j]['c'])} tape roll?"
         for i, it in enumerate(self.items):
             if it["status"] == "done" and not self._superseded(i):
-                qs[f"keep{i}"] = self._keep_question(i)
+                if it.get("undo_q"):
+                    qs[f"undo{i}"] = it["undo_q"]
+                else:
+                    qs[f"keep{i}"] = self._keep_question(i)
             elif it["status"] == "lost":                 # maybe it was only hidden: watch for it coming back
                 name = f"{it['towel']} towel" if it.get("towel") else it["c"] if "cmds" in it else f"{self.w(it['c'])} {d['obj']}"
                 q = f"Is the {name} on the table top now (visible)?"
@@ -502,13 +509,16 @@ class StructAgent(SuperAgent):
             return
         # 2. finished work that is gone (referee took the top cube off, a roll was pulled out): reopen it
         for i, it in enumerate(self.items):
-            if it["status"] == "done" and self._streak(f"keep{i}", not a.get(f"keep{i}", True)) >= ap.CONFIRM:
+            bad = self._streak(f"undo{i}", a.get(f"undo{i}", False)) if f"undo{i}" in a else \
+                self._streak(f"keep{i}", not a.get(f"keep{i}", True))
+            if it["status"] == "done" and bad >= ap.CONFIRM:
                 reopen = range(i, len(self.items)) if self.demo == "d3" else \
                     [j for j in range(i, len(self.items)) if self.items[j].get("towel") == it.get("towel")] \
                     if self.demo == "d5" else [i]
                 for j in reopen:
                     self.items[j]["status"] = "todo"
                     self.runs.pop(f"keep{j}", None)
+                    self.runs.pop(f"undo{j}", None)
                 ap.log(event="reopen", item=i, colour=it["c"], reopened=[self.items[j]["c"] for j in reopen])
                 self.k = min(self.k, i) if (self.demo in ("d3", "d5") or it.get("first")) else self.k
                 self.history.append({"step": it["c"], "result": "disturbed"})
@@ -627,7 +637,7 @@ class StructAgent(SuperAgent):
             return False
         r = self.check(views, final=True)
         a = r["answers"]
-        ok = all(v for k, v in a.items() if k.startswith("keep")) and not any(
+        ok = all(v for k, v in a.items() if k.startswith("keep")) and not any(v for k, v in a.items() if k.startswith("undo")) and not any(
             v for k, v in a.items() if k.startswith(("in_", "held_")))
         if self._streak("final", ok) >= ap.CONFIRM:
             self.done = True
