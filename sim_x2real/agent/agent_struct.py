@@ -59,7 +59,7 @@ HINTS = {
     "d2": "battery = the small cylinder; drink bottle; playing-card box = the small flat box; tissue pack; marker pen.",
     "d4": "towel = the large cloth; battery; tissue pack; playing-card box; red tape roll; hand towel = a small folded towel.",
     "d5": ("towel = the cloth to fold. white towel = the off-white / cream cloth; pink towel = the peach / light "
-           "salmon-pink cloth. On the colour card the white bar is white on white paper, so it looks like blank paper."),
+           "salmon-pink cloth. The colour card has two halves: a white one with a thin black frame and a pink one."),
 }
 
 DEMOS = {
@@ -438,8 +438,8 @@ class StructAgent(SuperAgent):
                     ap.log(event="card_d5_crop_error", error=repr(exc))
             out = self.llm.ask_json(
                 "You read colour-order cards. Reply with JSON only.",
-                [{"type": "text", "text": "The small paper card on the table has two equal horizontal bars: one pink, one "
-                  "white (white on white paper, so it looks like a blank half). The top of the image is the far edge "
+                [{"type": "text", "text": "The small paper card on the table has two equal horizontal halves: one pink, one "
+                  "white with a thin black frame (it can look like blank paper). The top of the image is the far edge "
                   "of the table = the top of the card. Is the pink bar the TOP half or the BOTTOM half of the card? "
                   "Reply {\"pink\": \"top|bottom\", \"confidence\": \"high|medium|low\"}."}] + parts, max_tokens=800)
             order = ["pink", "white"] if str(out.get("pink", "")).lower().startswith("top") else ["white", "pink"]

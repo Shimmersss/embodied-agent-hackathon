@@ -39,7 +39,7 @@ layout:
       placement: {type: pose, poses: [{id: fixed, position: [0.44, 0.31, 0.7505], orientation: [0.0, 0.0, 0.0, 1.0]}]}
     card:
       object: card
-      placement: {type: pose, poses: [{id: fixed, position: [0.65, 0.22, 0.7502], orientation: [0.0, 0.0, 0.0, 1.0]}]}
+      placement: {type: pose, poses: [{id: fixed, position: [0.66, 0.24, 0.7502], orientation: [0.0, 0.0, 0.0, 1.0]}]}
     towel:
       object: towel
       placement: {type: pose, poses: [{id: fixed, position: [0.46, 0.0, 0.8], orientation: [0.0, 0.0, 0.0, 1.0]}]}

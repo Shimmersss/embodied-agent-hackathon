@@ -172,7 +172,28 @@ CARD_ORDERS = ["RKEP", "PREK", "KPRE", "RYGB", "BGYR", "YRBG",     # A-board car
                "WN", "NW"]                                                    # D5 towels: white / pink
 for order in CARD_ORDERS:
     CARD["o" + order] = [BAR[c] for c in order]
+# D5 towel cards as the team printed them (photos/毛巾颜色顺序.png, 2026-11-25): the bars fill the whole sheet
+# (no margin), top half white with a thin black frame, bottom half pink (or the reverse). 10 x 14.4 cm (the photo's
+# 427 : 616 aspect; the printed size is assumed). Origin at centre, +x = far edge = top of the card.
+D5_CARDS = {"oWN", "oNW"}
+CARD_X, CARD_Y, FRAME = 0.10, 0.144, 0.002
+for kind in D5_CARDS:
+    p = Prop(f"card_{kind}", 0.01, kinematic=True)
+    p.box((CARD_X, CARD_Y, 0.001), (0, 0, 0.0005), BAR["W"])
+    for i, c in enumerate(kind[1:]):                 # i = 0: top (far) half
+        x = (0.5 - i) * CARD_X / 2
+        if c == "N":
+            p.box((CARD_X / 2, CARD_Y, 0.0004), (x, 0, 0.0012), BAR["N"], collide=False)
+        else:                                        # white half: black frame on its four edges
+            for size, pos in (((FRAME, CARD_Y, 0.0004), (x + CARD_X / 4 - FRAME / 2, 0)),
+                              ((FRAME, CARD_Y, 0.0004), (x - CARD_X / 4 + FRAME / 2, 0)),
+                              ((CARD_X / 2, FRAME, 0.0004), (x, CARD_Y / 2 - FRAME / 2)),
+                              ((CARD_X / 2, FRAME, 0.0004), (x, -CARD_Y / 2 + FRAME / 2))):
+                p.box(size, (pos[0], pos[1], 0.0012), BAR["K"], collide=False)
+    p.save()
 for kind, cols in CARD.items():
+    if kind in D5_CARDS:
+        continue
     p = Prop(f"card_{kind}", 0.01, kinematic=True)
     nb = len(cols)
     p.box((0.016 * nb + 0.02, 0.08, 0.001), (0, 0, 0.0005), COL["paper"])
