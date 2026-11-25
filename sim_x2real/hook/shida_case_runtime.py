@@ -27,10 +27,10 @@ AGENT_DONE = os.environ.get("SHIDA_AGENT_DONE_FILE", "/home/chase/LZX/shida/stat
 # robot-time cap (2026-11-24): end the episode after this many policy requests (1 request = 32 steps = 1.07 s of
 # robot time), so a run's budget does not depend on how fast the GPU steps the sim (0 = no cap; wall timeout only)
 MAX_FRAMES = int(os.environ.get("SHIDA_MAX_FRAMES", "0"))
-# Gripper force (2026-11-25): the robot asset drives each gripper with effort_limit_sim 200 N m (as much as a whole arm)
-# and stiffness 500; a real electric gripper squeezes a few N m. With "close" commands the fingers pressed into small
-# objects, which then slipped out of the CLOSED gripper or were thrown 40-72 cm (20 of 23 drops in rounds 6-7).
-# SHIDA_GRIP_EFFORT=<N m> caps the gripper drive and finger joints at the start of the run (our hook; asset untouched).
+# Gripper force cap, SHIDA_GRIP_EFFORT=<N m> (off by default). Tried on 2026-11-25 because objects "lifted" by WALLX
+# fell out of a closed gripper; a scripted centred grasp (oracle d3c1) holds the cube at 200 (asset default), 20 and
+# 5 N m alike, tip gap 2.78 cm = cube width, no penetration. So the sim gripper is fine: those objects were never
+# between the fingers (edge pinches / flicks by an off-centre WALLX approach). Kept as an option only.
 GRIP_EFFORT = float(os.environ.get("SHIDA_GRIP_EFFORT", "0") or 0)
 STATE = {"frames": [], "done": False, "disturbed": False, "home_ok": 0, "towel0": None}
 for _f in (TRAJ, SCORE, AGENT_DONE):
