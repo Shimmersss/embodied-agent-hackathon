@@ -1,4 +1,4 @@
-"""Asset registry for the 石大极客队 D1-D4 X2Real scenes.
+"""Asset registry for the 石大极客队 D1–D5 X2Real scenes.
 
 Imported through scene YAML ``background.asset_module: shida_assets`` (this
 directory is on sys.path via MANAENV_DEPENDENCY_SITE_PACKAGES). USD props are
@@ -52,10 +52,10 @@ class _ShidaProp(LibraryObject):
 _PROPS = {
     "shida_table": ["furniture", "table"], "shida_table_dark": ["furniture", "table"],
     "cube_orange": ["block", "graspable"], "tape_orange": ["tape", "graspable"],
-    "marker": ["graspable"], "hand_towel": ["graspable"],
+    "marker": ["graspable"], "hand_towel": ["graspable"], "plastic_bag": ["graspable"],
     **{f"card_o{o}": ["card"] for o in ("RKEP", "PREK", "KPRE", "RYGB", "BGYR", "YRBG",
                                         "EPRK", "PEK", "PRE", "RKE", "GBRY", "YBG", "BRGY", "RGB",   # + B-like variants
-                                        "WN", "NW")},                                  # D5 towels: white / pink
+                                        "RY", "GB", "W", "N", "WN", "NW")},                                  # D5 towels: white / pink
     "cube_red": ["block", "graspable"], "cube_yellow": ["block", "graspable"],
     "cube_green": ["block", "graspable"], "cube_blue": ["block", "graspable"],
     "plate_pink": ["plate", "container"], "plate_blue": ["plate", "container"],
@@ -92,6 +92,7 @@ class ShidaTowel(LibraryObject):
     tags = ["object", "shida", "cloth", "towel"]
     usd_path = os.path.join(ASSET_DIR, "towel.usd")
     object_type = ObjectType.BASE
+    mass = 0.08
 
     def _generate_base_cfg(self):
         from isaaclab.sim.spawners.from_files.from_files_cfg import UsdFileCfg
@@ -105,7 +106,7 @@ class ShidaTowel(LibraryObject):
                 usd_path=self.usd_path,
                 # 400 x 300 mm cotton towel, ~80 g. The earlier 2e5 Pa / 3 mm sheet stayed flat like cardboard
                 # (corners 2 cm above the table) and could not be pinched; this drapes onto the table.
-                deformable_props=PhysxDeformableBodyPropertiesCfg(solver_position_iteration_count=32, mass=0.08),
+                deformable_props=PhysxDeformableBodyPropertiesCfg(solver_position_iteration_count=32, mass=self.mass),
                 physics_material=PhysxSurfaceDeformableBodyMaterialCfg(
                     density=300.0, static_friction=0.9, dynamic_friction=0.8,
                     youngs_modulus=5.0e4, poissons_ratio=0.3, surface_thickness=0.002,
@@ -122,9 +123,24 @@ class ShidaTowelFolded(ShidaTowel):
     usd_path = os.path.join(ASSET_DIR, "towel_folded.usd")
 
 
-# ---------------------------------------------------------------- D5 two-towel cases (the team's D5: a white and a pink
-# towel, each crumpled, handled in the colour-card order). Colours from photos/towel_white.jpg and towel_pink.jpg.
+# Historical 40 × 30 cm pink mesh. Current D5 uses its own full-sized assets.
 @register_asset
 class ShidaTowelPink(ShidaTowel):
     name = "shida_towel_pink"
     usd_path = os.path.join(ASSET_DIR, "towel_pink.usd")
+
+
+class _ShidaD5Towel(ShidaTowel):
+    mass = 0.12
+
+
+@register_asset
+class ShidaD5TowelWhite(_ShidaD5Towel):
+    name = "shida_towel_d5_white"
+    usd_path = os.path.join(ASSET_DIR, "towel_d5_white.usd")
+
+
+@register_asset
+class ShidaD5TowelPink(_ShidaD5Towel):
+    name = "shida_towel_d5_pink"
+    usd_path = os.path.join(ASSET_DIR, "towel_d5_pink.usd")

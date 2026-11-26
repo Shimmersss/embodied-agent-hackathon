@@ -175,7 +175,7 @@ def color_card(kind, pos, bar=(0.030, 0.008), yaw=0.0):
     return s
 
 
-def towel(name, pos, dims=(0.34, 0.72), spacing=0.03, z=0.004):
+def towel(name, pos, dims=(0.34, 0.72), spacing=0.03, z=0.004, radius=0.006):
     """Cotton towel (72 x 34 cm) as a 2-D flex grid; dims = (x-extent, y-extent).
 
     Vertex (ix, iy) is body f"{name}_{ix * ny + iy}"; corners: 0, ny-1, (nx-1)*ny, nx*ny-1."""
@@ -183,7 +183,7 @@ def towel(name, pos, dims=(0.34, 0.72), spacing=0.03, z=0.004):
     sx, sy = dims[0] / (nx - 1), dims[1] / (ny - 1)
     return f"""
     <flexcomp name="{name}" type="grid" count="{nx} {ny} 1" spacing="{sx:.5f} {sy:.5f} 0.02"
-              pos="{pos[0]} {pos[1]} {TABLE_Z + z}" radius="0.006" dim="2" mass="0.12" rgba="{C[name]}">
+              pos="{pos[0]} {pos[1]} {TABLE_Z + z}" radius="{radius}" dim="2" mass="0.12" rgba="{C[name]}">
       <contact condim="3" solref="0.004 1" solimp="0.95 0.99 0.0001" selfcollide="auto" friction="0.5 0.01 0.001"
                contype="4" conaffinity="5"/>
       <edge equality="true" damping="0.001"/>

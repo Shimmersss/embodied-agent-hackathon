@@ -27,10 +27,13 @@ from websockets.sync.server import serve
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from deepseek import DeepSeek, image_part  # noqa: E402
 from card import read_card  # noqa: E402
+from grasp_feedback import GraspFeedback, supported_task  # noqa: E402
 import prompts  # noqa: E402
 
 BACKEND = os.environ.get("AGENT_BACKEND", "ws://127.0.0.1:8003")
 STATE_DIR = os.environ.get("AGENT_DIR", "/home/chase/LZX/shida/state/agent")
+TRACE_EVERY = int(os.environ.get("AGENT_TRACE_EVERY", "0"))       # save observed RGB strips for sim diagnosis
+GRASP_FEEDBACK = os.environ.get("AGENT_GRASP_FEEDBACK", "0") == "1"
 VERIFY_EVERY = int(os.environ.get("AGENT_VERIFY_EVERY", "6"))     # chunks (1 chunk = 32 steps = 1.07 s sim)
 STEP_BUDGET = int(os.environ.get("AGENT_STEP_BUDGET", "40"))      # chunks before a step counts as stuck
 MIN_CHUNKS = int(os.environ.get("AGENT_MIN_CHUNKS", "2"))         # never judge a step before this many chunks
@@ -573,7 +576,11 @@ class DirectAgent(Agent):
         return self.task
 
 
-def make_agent():
+def make_agent(task=None):
+    if task and VARIANT != "direct" and not ORACLE:
+        from agent_struct import StructAgent, team_design_task
+        if team_design_task(task):
+            return StructAgent()
     """The agent for this run: super (redesign), direct (no agent) or the variants of Agent."""
     if VARIANT == "super":
         from agent_super import SuperAgent
@@ -639,30 +646,95 @@ class Background:
 def handler(ws):
     if PROGRAM:
         return program_handler(ws)
-    agent = make_agent()
-    if BACKGROUND and VARIANT != "direct" and not ORACLE:
-        agent = Background(agent)
-        log(event="background", fast_wait=FAST_WAIT, calm=CALM, confirm=CONFIRM, patience=PATIENCE)
+    from agent_struct import team_design_task
+    from rgbd_grasp import RGBDGrasp
+
+    agent = None
+    feedback = (GraspFeedback(log, tape_rim=os.environ.get("AGENT_TAPE_GRASP_RIM", ""),
+                              inline_pickup=os.environ.get("AGENT_GRASP_INLINE", "0") == "1",
+                              recover_release=os.environ.get("AGENT_GRASP_RELEASE_RECOVERY") == "1")
+                if GRASP_FEEDBACK and VARIANT != "direct" and not ORACLE else None)
+    wait_for_plan = (VARIANT == "struct" and not ORACLE
+                     and os.environ.get("AGENT_WAIT_FOR_PLAN", "0") == "1")
+    trace_head_depth = os.environ.get("AGENT_HEAD_DEPTH_TRACE", "0") == "1"
+    guard_rows = os.environ.get("WALLX_EXEC", "32") == "32"  # shorter horizons use RTC's original action tail
+    align = None
+    if os.environ.get("AGENT_RGBD_ALIGN") == "1" and VARIANT == "struct" and not ORACLE:
+        execute_rows = int(os.environ.get("WALLX_EXEC", "32"))
+        if execute_rows < 32 and os.environ.get("WALLX_RTC", "1") != "0":
+            raise ValueError("RGB-D action correction requires synchronous WALL-X inference")
+        align = RGBDGrasp(log, execute_rows, hold_over_plate=os.environ.get("AGENT_RGBD_CARRY_Z") == "1")
     with connect(BACKEND, max_size=None, compression=None, open_timeout=30) as be:
         hello = be.recv()
         ws.send(hello)
         last_idle, idle_run, n_req, prev_state, moves = False, 0, 0, None, []
+        previous_feedback_instruction = None
         for raw in ws:
             req = msgpack.unpackb(raw, object_hook=msgpack_numpy.decode)
             if (req.get("instruction") or "") == "conformance check":
                 be.send(raw)
                 ws.send(be.recv())
                 continue
+            task = req.get("instruction") or ""
+            structured_task = VARIANT != "direct" and not ORACLE and team_design_task(task)
+            if agent is None:
+                agent = make_agent(task)
+                if BACKGROUND and VARIANT != "direct" and not ORACLE:
+                    agent = Background(agent)
+                    log(event="background", fast_wait=FAST_WAIT, calm=CALM, confirm=CONFIRM, patience=PATIENCE)
+            if TRACE_EVERY > 0 and n_req % TRACE_EVERY == 0 and req.get("views"):
+                try:
+                    getattr(agent, "agent", agent)._save(req["views"], f"trace_{n_req:04d}")
+                except Exception as exc:
+                    log(event="trace_error", request=n_req, error=repr(exc))
+            if trace_head_depth and n_req in (3, 12, 24):
+                state = req.get("state") or {}
+                head = (req.get("views") or {}).get("camera_front")
+                if head and "head_height_m" in state:
+                    try:
+                        depth_fields = {k: v for k, v in state.items() if k.startswith("head_") or k.endswith("_head_tip_w")}
+                        np.savez_compressed(os.path.join(STATE_DIR, f"head_depth_{n_req:04d}.npz"),
+                                            rgb_jpeg_b64=head, **depth_fields)
+                    except (ValueError, OSError) as exc:
+                        log(event="trace_error", request=n_req, error=repr(exc))
             prev = agent.sent
             try:
                 req["instruction"] = agent.instruction_for(req, last_idle)
             except Exception as exc:          # LLM outage: keep the robot safe and the episode alive
                 log(event="agent_error", error=repr(exc))
                 req["instruction"] = agent.sent or HOME
+            grasp_task = supported_task(task)
+            grip_active = (feedback is not None and align is None
+                           and (VARIANT == "struct" or structured_task) and grasp_task)
+            if grip_active or wait_for_plan or structured_task:
+                prev = previous_feedback_instruction
+                decision = getattr(agent, "agent", agent)
+                pending = (decision.task is None or decision.warmup > 0
+                           or isinstance(agent, Background) and agent.future is not None and decision.sent is None)
+                if req["instruction"] == task and (pending or structured_task):
+                    if n_req == 0:
+                        log(event="wait_for_plan", variant=VARIANT, grasp_feedback=grip_active)
+                    req["instruction"] = "conformance check"
+                elif grip_active:
+                    req["instruction"] = feedback.instruction_for(req["instruction"], req)
+                previous_feedback_instruction = req["instruction"]
+            if align is not None:
+                decision = getattr(agent, "agent", agent)
+                req["instruction"] = align.instruction_for(req["instruction"], req, getattr(decision, "demo", ""))
             if req["instruction"] != prev:
                 idle_run, last_idle = 0, False
             be.send(msgpack.packb(req, default=msgpack_numpy.encode))
             out = be.recv()
+            if grip_active and guard_rows and req["instruction"] != "conformance check":
+                actions = msgpack.unpackb(out, object_hook=msgpack_numpy.decode)
+                guarded = feedback.guard_sim_actions(actions)
+                if guarded is not actions:
+                    out = msgpack.packb(guarded, default=msgpack_numpy.encode)
+            if align is not None and align.target:
+                actions = msgpack.unpackb(out, object_hook=msgpack_numpy.decode)
+                guarded = align.guard(actions)
+                if guarded is not actions:
+                    out = msgpack.packb(guarded, default=msgpack_numpy.encode)
             # "idle" = commands unchanged for IDLE_CHUNKS chunks in a row (short dwells inside a motion don't count)
             m = motion(prev_state, req.get("state")) if prev_state is not None else None
             prev_state = {k: np.asarray((req.get("state") or {}).get(k, []), float).copy() for k in ("follow1_pos", "follow2_pos")}

@@ -7,7 +7,9 @@ the same relay, request validation, MessagePack helpers and byte-exact reply for
 * the agent is our sim-tested agent (sim_x2real/agent/agent_proxy.py: DeepSeek plans, checks camera images,
   retries / re-plans); its LLM is DeepSeek;
 * public_v2 observations are converted to the agent's input format: arm poses become offsets from the pose at the
-  start of the session, the gripper is divided by its range (G 1.526 / H 4.6);
+  start of the session, the gripper is divided by the API range (G 1.526 / H 4.6);
+* optional --guard-actions holds the remaining rows of a synchronous action block after a detected closing motion,
+  so that the next observation can confirm grasping before the model proceeds;
 * DeepSeek never blocks the robot: the agent runs in a worker thread; while it thinks, requests go to WALLX with
   the current instruction (the task text itself until the first plan is ready);
 * the agent generates no motion of its own (AGENT_NO_HOME=1): when it decides the task is complete, the harness
@@ -30,6 +32,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from uuid import uuid4
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -42,9 +45,12 @@ from websockets.asyncio.server import serve  # noqa: E402
 from websockets.exceptions import ConnectionClosed  # noqa: E402
 
 import harness as official  # noqa: E402  (organiser's demo, unchanged)
+from grasp_feedback import GraspFeedback, supported_task, target_of  # noqa: E402
 
-GRIP_MAX = {"quanta_x1_pro": 1.526, "quanta_x1_pro/gripper-g": 1.526, "quanta_x1_pro/gripper-h": 4.6}
+API_GRIP_MAX = {"quanta_x1_pro": 1.526, "quanta_x1_pro/gripper-g": 1.526, "quanta_x1_pro/gripper-h": 4.6}
+G_HARDWARE_OPEN_RAD = 1.89
 IDLE_POS, IDLE_GRIP = 0.002, 0.02          # m / normalised: a WALLX chunk that moves less than this is "idle"
+ACTION_FIELDS = ("position", "rotation_rpy", "gripper")
 
 
 def setup_env(variant: str, run_dir: Path):
@@ -69,17 +75,24 @@ def b64(image) -> str:
 class OnsiteAgent:
     """Adapter: public_v2 observation -> agent_proxy.Agent, without blocking the robot on DeepSeek."""
 
-    def __init__(self, agent_module, fast_wait: float = 0.1):
+    def __init__(self, agent_module, fast_wait: float = 0.1, grasp_feedback: bool = False, guard_actions: bool = False):
         self.ap = agent_module
         self.fast_wait = fast_wait
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        self.feedback = (GraspFeedback(agent_module.log, inline_pickup=guard_actions, recover_release=guard_actions)
+                         if grasp_feedback else None)
         self.reason = ""
         self.reset(None)
 
     def reset(self, goal):
-        self.agent = self.ap.make_agent() if goal is not None else None
+        from agent_struct import team_design_task
+
+        self.agent = self.ap.make_agent(goal) if goal is not None else None
+        self.design_plan = bool(goal) and self.ap.VARIANT != "direct" and team_design_task(goal)
         self.goal = goal
         self.home = None
+        self.motion_started = None
+        self.api_grip_max = API_GRIP_MAX["quanta_x1_pro/gripper-g"]
         self.current = goal               # until the first plan: the task text itself (works well with WALLX)
         self.future = None
         self.idle = False
@@ -89,12 +102,22 @@ class OnsiteAgent:
         self.still_run = 0                # consecutive requests in which both arms (and grippers) did not move
         self.skipped = 0                  # requests that ran while the agent was thinking
         self.sent_before = None
+        self.awaiting_pick_plan = self.feedback is not None and bool(goal) and supported_task(goal)
+        self.awaiting_design_plan = self.design_plan
+        if self.feedback is not None:
+            self.feedback.reset()
+
+    def _instruction(self, req: dict) -> str:
+        if self.feedback is not None and supported_task(self.goal):
+            return self.feedback.instruction_for(self.current, req)
+        return self.current
 
     # -- format conversion ------------------------------------------------------------------------------------
     def to_agent_request(self, observation: dict) -> dict:
         obs = observation["observation"]
-        gmax = GRIP_MAX.get(observation.get("embodiment"), 1.526)
+        self.api_grip_max = API_GRIP_MAX[observation["embodiment"]]
         state = {}
+        extra = obs.get("extra_state")
         for arm, key in (("left_ee", "follow1_pos"), ("right_ee", "follow2_pos")):
             st = obs["state"][arm]
             p = np.asarray(st["position"], float)
@@ -103,8 +126,15 @@ class OnsiteAgent:
                 self.home = self.home or {}
                 self.home[arm] = (p.copy(), r.copy())
             hp, hr = self.home[arm]
-            g = float(np.asarray(st["gripper"], float)) / gmax
+            g = float(np.asarray(st["gripper"], float)) / self.api_grip_max
             state[key] = np.r_[p - hp, (r - hr + np.pi) % (2 * np.pi) - np.pi, g].astype(np.float32)
+            if isinstance(extra, dict):
+                try:
+                    joints = np.asarray(extra.get(key.replace("_pos", "_joints"), []), float)
+                except (ValueError, TypeError):
+                    continue
+                if joints.shape == (6,) and np.isfinite(joints).all():
+                    state[f"{arm.removesuffix('_ee')}_arm_joints"] = joints
         imgs = obs["images"]
         return {"instruction": self.goal,
                 "views": {"camera_front": b64(imgs["front"]), "camera_left": b64(imgs["left_wrist"]),
@@ -122,6 +152,11 @@ class OnsiteAgent:
         if self.complete:
             return None
         req = self.to_agent_request(observation)
+        if self.motion_started is None and any(
+                np.linalg.norm(req["state"][key][:3]) >= 0.005 or np.max(np.abs(req["state"][key][3:6])) >= 0.02
+                for key in ("follow1_pos", "follow2_pos")):
+            self.motion_started = time.monotonic()
+            self.ap.log(event="onsite_motion_start")
         self._measure(req["state"])
         if self.future is None:
             self.calls += 1
@@ -129,14 +164,19 @@ class OnsiteAgent:
             self.future = self.pool.submit(self._run, req, self.idle)
         else:
             self.skipped += 1
+        waiting_for_plan = self.awaiting_design_plan or self.awaiting_pick_plan
         try:
-            out = self.future.result(timeout=self.fast_wait)
+            out = self.future.result(timeout=45 if self.awaiting_design_plan else 20 if self.awaiting_pick_plan else self.fast_wait)
         except concurrent.futures.TimeoutError:
-            return self.current            # DeepSeek still thinking: keep WALLX busy with the current instruction
+            if waiting_for_plan:
+                raise TimeoutError("The initial ordered task plan timed out")
+            return self._instruction(req)
         except Exception as exc:          # LLM / agent failure: keep the last instruction, log, carry on
             self.future = None
             self.ap.log(event="onsite_agent_error", error=repr(exc))
-            return self.current
+            if waiting_for_plan:
+                raise
+            return self._instruction(req)
         self.future = None
         if self.skipped:                  # as in the sim (agent_proxy.Background): thinking time counts for the step
             if getattr(self.agent, "sent", None) == self.sent_before and hasattr(self.agent, "chunks"):
@@ -149,7 +189,13 @@ class OnsiteAgent:
             return None
         if out and out != self.ap.HOME:
             self.current = out
-        return self.current
+        if self.awaiting_design_plan and (not self.agent.items or self.current == self.goal):
+            raise ValueError("Read the colour card before starting the ordered task")
+        self.awaiting_design_plan = False
+        if self.awaiting_pick_plan and not target_of(self.current):
+            raise ValueError("The initial plan does not name a pickup target")
+        self.awaiting_pick_plan = False
+        return self._instruction(req)
 
     def _measure(self, state: dict):
         """Arms stopped = measured end-effector poses and grippers (from the joint encoders) unchanged, within noise,
@@ -176,12 +222,92 @@ class OnsiteAgent:
                 a = acts.get(arm) or {}
                 p = np.asarray(a.get("position"), float).reshape(-1, 3)
                 g = np.asarray(a.get("gripper"), float).reshape(-1)
-                if np.ptp(p, axis=0).max() > IDLE_POS or np.ptp(g) > IDLE_GRIP * 1.526:
+                if np.ptp(p, axis=0).max() > IDLE_POS or np.ptp(g) > IDLE_GRIP * self.api_grip_max:
                     moving = True
             if self.ap.IDLE_SOURCE == "command":      # old signal: WALLX's commanded rows barely move
                 self.idle = bool(acts) and not moving
         except Exception:
             pass
+
+    def guard_reply(self, reply_frame: bytes) -> bytes:
+        """Apply the same grip-transition guard used in simulation to public_v2 action rows."""
+        if self.feedback is None or self.feedback.target is None or not self.home:
+            return reply_frame
+        reply = official.unpack(reply_frame)
+        if not isinstance(reply, dict) or "error" in reply:
+            return reply_frame
+        actions = reply.get("actions") or {}
+        fields = {"left_ee": "follow1_pos", "right_ee": "follow2_pos"}
+        native = {}
+        for arm, field in fields.items():
+            action = actions.get(arm)
+            if not isinstance(action, dict) or arm not in self.home:
+                return reply_frame
+            hp, hr = self.home[arm]
+            try:
+                p, r, g = (np.asarray(action[name], dtype=float) for name in ("position", "rotation_rpy", "gripper"))
+            except (KeyError, TypeError, ValueError):
+                return reply_frame
+            if p.shape != (32, 3) or r.shape != p.shape or g.shape != (32,):
+                return reply_frame
+            native[field] = np.column_stack((p - hp, (r - hr + np.pi) % (2 * np.pi) - np.pi, g / self.api_grip_max))
+        guarded = self.feedback.guard_sim_actions(native)
+        if guarded is native:
+            return reply_frame
+        for arm, field in fields.items():
+            hp, hr = self.home[arm]
+            rows = guarded[field]
+            changed = np.any(rows != native[field], axis=1)
+            original = actions[arm]
+            p, r, g = (np.asarray(original[name], dtype=float).copy() for name in ("position", "rotation_rpy", "gripper"))
+            p[changed] = rows[changed, :3] + hp
+            r[changed] = (rows[changed, 3:6] + hr + np.pi) % (2 * np.pi) - np.pi
+            g[changed] = np.clip(rows[changed, 6], 0.0, 1.0) * self.api_grip_max
+            original.update(position=p, rotation_rpy=r, gripper=g)
+        self.ap.log(event="onsite_action_adjusted", target=self.feedback.target)
+        return official.pack(reply)
+
+
+def checked_actions(reply: dict, embodiment: str, horizon: int | None) -> dict[str, np.ndarray]:
+    """Validate the two synchronized public_v2 arm trajectories before forwarding them."""
+    if not isinstance(reply, dict) or "error" in reply:
+        raise ValueError("WALLX did not return an action reply")
+    if reply.get("embodiment", embodiment) != embodiment:
+        raise ValueError("WALLX action embodiment differs from the observation")
+    actions = reply.get("actions")
+    if not isinstance(actions, dict):
+        raise ValueError("WALLX reply is missing actions")
+    rows_by_arm = {}
+    for arm in ("left_ee", "right_ee"):
+        block = actions.get(arm)
+        if not isinstance(block, dict) or not all(field in block for field in ACTION_FIELDS):
+            raise ValueError(f"WALLX reply is missing fields for {arm}")
+        p, r, g = (np.asarray(block[field]) for field in ACTION_FIELDS)
+        count = len(p) if p.ndim == 2 else 0
+        if not count or p.shape != (count, 3) or r.shape != p.shape or g.shape != (count,):
+            raise ValueError(f"WALLX reply has inconsistent row shapes for {arm}")
+        if horizon is not None and count != horizon:
+            raise ValueError(f"WALLX reply row count differs from the advertised horizon for {arm}")
+        if any(a.dtype.kind not in "fiu" or not np.isfinite(a).all() for a in (p, r, g)):
+            raise ValueError(f"WALLX reply contains non-finite or non-numeric actions for {arm}")
+        if np.any((g < -1e-6) | (g > API_GRIP_MAX[embodiment] + 1e-6)):
+            raise ValueError(f"WALLX reply exceeds the API gripper range for {arm}")
+        rows_by_arm[arm] = np.column_stack((p, r, g))
+    count = len(rows_by_arm["left_ee"])
+    if len(rows_by_arm["right_ee"]) != count:
+        raise ValueError("WALLX reply arm horizons differ")
+    valid_rows = reply.get("valid_rows", count)
+    if type(valid_rows) is not int or not 1 <= valid_rows <= count:
+        raise ValueError("WALLX reply has invalid valid_rows")
+    return rows_by_arm
+
+
+def audit_write(path: Path, **entry):
+    try:
+        with path.open("a") as ledger:
+            ledger.write(json.dumps(entry, default=official.json_state, allow_nan=False) + "\n")
+    except (OSError, ValueError, TypeError) as error:
+        print(json.dumps({"event": "action_audit_error", "error_type": type(error).__name__}), flush=True)
 
 
 CALIB_N = int(os.environ.get("ONSITE_CALIB_N", "6"))
@@ -204,6 +330,10 @@ def calib_dump(run_dir: Path, session: str, index: int, observation: dict, respo
         meta = {k: v for k, v in observation.items() if k not in ("observation",)}
         meta["state"] = obs.get("state")
         meta["extra_state"] = obs.get("extra_state")
+        embodiment = observation.get("embodiment")
+        meta["api_gripper_max"] = API_GRIP_MAX.get(embodiment)
+        if embodiment in ("quanta_x1_pro", "quanta_x1_pro/gripper-g"):
+            meta["physical_gripper_open_max_rad"] = G_HARDWARE_OPEN_RAD
         meta["other_observation_keys"] = sorted(k for k in obs if k not in ("images", "state"))
         if response_frame is not None:
             resp = official.unpack(response_frame)
@@ -218,29 +348,48 @@ def calib_dump(run_dir: Path, session: str, index: int, observation: dict, respo
 
 
 class OnsiteHarness(official.Harness):
-    """The organiser's relay loop with our agent; replies are still forwarded byte-exact."""
+    """The organiser's relay loop with an optional synchronous grasp guard."""
 
-    def __init__(self, upstream_url, headers=None, agent_factory=None, timeout=60, run_dir: Path | None = None):
+    def __init__(self, upstream_url, headers=None, agent_factory=None, timeout=60, run_dir: Path | None = None,
+                 guard_actions=False, audit_actions=False):
         super().__init__(upstream_url, headers, agent=None, agent_every=1, timeout=timeout)
         self.agent_factory = agent_factory
         self.run_dir = run_dir
+        self.guard_actions = guard_actions
+        self.audit_actions = audit_actions
 
     async def handle(self, downstream):
         agent = self.agent_factory() if self.agent_factory else None    # fresh state per WebUI session
         index = 0
-        session = time.strftime("%H%M%S")
+        session = f"{time.strftime('%H%M%S')}_{uuid4().hex[:8]}"
+        audit = None
+        raw_obs = None
         try:
+            if self.audit_actions and self.run_dir is not None:
+                audit_dir = self.run_dir / "action_audit"
+                audit_dir.mkdir(parents=True, exist_ok=True)
+                audit = audit_dir / f"{session}.jsonl"
             async with connect(self.upstream_url, additional_headers=self.headers, proxy=None, ping_interval=None,
                                compression=None, open_timeout=10, close_timeout=2,
                                max_size=official.MAX_FRAME_BYTES) as upstream:
                 metadata = await asyncio.wait_for(upstream.recv(), self.timeout)
-                if not isinstance(official.unpack(metadata), dict):
+                meta = official.unpack(metadata)
+                if not isinstance(meta, dict):
                     raise ValueError("Expected WALLX metadata object")
+                horizon = meta.get("action_horizon")
+                if audit is not None:
+                    audit_write(audit, event="metadata", action_horizon=horizon, row_dt_s=meta.get("row_dt_s"),
+                                valid_rows=meta.get("valid_rows"))
                 await downstream.send(metadata)
                 async for frame in downstream:
+                    raw_obs = None
                     started = time.monotonic()
                     observation = official.unpack(frame)
                     official.validate_request(observation)
+                    if self.guard_actions and (observation.get("use_rtc") or observation.get("prev_action_chunk")):
+                        print("Action guard requires synchronous inference in WebUI.", flush=True)
+                        await downstream.close(code=1008, reason="Action guard requires synchronous inference")
+                        return
                     raw_obs = observation if index < CALIB_N else None
                     goal = official.instruction_text(observation.get("instruction"))
                     instruction = goal
@@ -251,21 +400,49 @@ class OnsiteHarness(official.Harness):
                             print("Agent judged the task complete. End the session in WebUI.", flush=True)
                             await downstream.close(code=1000, reason="Task complete; end the session in WebUI")
                             return
-                        observation["instruction"] = instruction
+                        observation = {**observation, "instruction": instruction}
                         frame = official.pack(observation)
+                    sent_at = time.monotonic()
                     await asyncio.wait_for(upstream.send(frame), self.timeout)
                     response = await asyncio.wait_for(upstream.recv(), self.timeout)
+                    received_at = time.monotonic()
+                    if self.audit_actions:
+                        original = official.unpack(response)
+                        embodiment = observation["embodiment"]
+                        raw_actions = checked_actions(original, embodiment, horizon)
+                    original_response = response
+                    if self.guard_actions and agent is not None:
+                        response = agent.guard_reply(response)
+                    adjusted = response != original_response
+                    if self.audit_actions and adjusted:
+                        adjusted_actions = checked_actions(official.unpack(response), embodiment, horizon)
                     await asyncio.wait_for(downstream.send(response), self.timeout)
+                    if audit is not None:
+                        audit_write(audit, event="chunk", index=index, goal=goal, instruction=instruction,
+                                    state=observation["observation"]["state"], embodiment=embodiment,
+                                    raw_actions=raw_actions, adjusted_actions=adjusted_actions if adjusted else None,
+                                    output_source=original.get("output_source"), valid_rows=original.get("valid_rows"),
+                                    agent_ms=round((sent_at - started) * 1000, 1),
+                                    wallx_ms=round((received_at - sent_at) * 1000, 1),
+                                    relay_ms=round((time.monotonic() - received_at) * 1000, 1))
                     if raw_obs is not None and self.run_dir is not None:
                         calib_dump(self.run_dir, session, index, raw_obs, response)
                     if agent is not None:
                         agent.observe_reply(response)
+                    motion_s = (time.monotonic() - agent.motion_started
+                                if agent is not None and agent.motion_started is not None else None)
                     print(json.dumps({"event": "chunk", "index": index, "instruction": instruction,
+                                      "motion_elapsed_s": None if motion_s is None else round(motion_s, 3),
                                       "elapsed_ms": round((time.monotonic() - started) * 1000, 1)}), flush=True)
                     index += 1
         except ConnectionClosed:
             print("Connection closed; end/confirm the session in WebUI.", flush=True)
         except Exception as error:
+            if audit is not None:
+                if raw_obs is not None:
+                    calib_dump(self.run_dir, session, index, raw_obs)
+                audit_write(audit, event="failure", index=index, error_type=type(error).__name__,
+                            reason=str(error)[:200] if isinstance(error, ValueError) else None)
             print(f"Harness failed: {type(error).__name__}. Stop the session in WebUI.", flush=True)
             await downstream.close(code=1011, reason="Harness failure; stop in WebUI")
 
@@ -276,9 +453,16 @@ async def main():
     parser.add_argument("--port", type=int, default=8001)
     parser.add_argument("--passthrough", action="store_true", help="relay only (direct WALLX baseline)")
     parser.add_argument("--variant", default="task", choices=["struct", "super", "vla", "task", "hybrid", "local", "base", "direct"])
+    parser.add_argument("--grasp-feedback", action="store_true", help="verify named tape/cube pickups with wrist and arm feedback before placement")
+    parser.add_argument("--guard-actions", action="store_true", help="hold action rows after a grasp transition in synchronous inference")
+    parser.add_argument("--audit-actions", action="store_true", help="check public_v2 action shapes and ranges and record model and forwarded rows")
     parser.add_argument("--fast-wait", type=float, default=0.1, help="s to wait for the agent before relaying (decisions without an LLM call take ms; the robot must not idle while DeepSeek thinks)")
     parser.add_argument("--run-dir", default=str(HERE / "runs" / time.strftime("%Y%m%d_%H%M%S")))
     args = parser.parse_args()
+    if args.grasp_feedback and (args.passthrough or args.variant != "struct"):
+        parser.error("--grasp-feedback requires --variant struct with the agent enabled")
+    if args.guard_actions and not args.grasp_feedback:
+        parser.error("--guard-actions requires --grasp-feedback")
     headers_file = os.environ.get("WALLX_HEADERS_FILE")
     headers = json.loads(Path(headers_file).read_text()) if headers_file else {}
     if not isinstance(headers, dict):
@@ -287,8 +471,12 @@ async def main():
     if not args.passthrough:
         setup_env(args.variant, Path(args.run_dir))
         import agent_proxy
-        factory = lambda: OnsiteAgent(agent_proxy, fast_wait=args.fast_wait)  # noqa: E731
-    relay = OnsiteHarness(official.WALLX_URL, headers, agent_factory=factory, run_dir=Path(args.run_dir))
+        if args.grasp_feedback and agent_proxy.VARIANT != "struct":
+            parser.error("Set AGENT_VARIANT=struct or unset it before enabling grasp feedback")
+        factory = lambda: OnsiteAgent(agent_proxy, fast_wait=args.fast_wait, grasp_feedback=args.grasp_feedback,  # noqa: E731
+                                      guard_actions=args.guard_actions)
+    relay = OnsiteHarness(official.WALLX_URL, headers, agent_factory=factory, run_dir=Path(args.run_dir),
+                         guard_actions=args.guard_actions, audit_actions=args.audit_actions)
     async with serve(relay.handle, args.host, args.port, ping_interval=None, compression=None,
                      max_size=official.MAX_FRAME_BYTES):
         print(f"Onsite harness listening at ws://{args.host}:{args.port} "

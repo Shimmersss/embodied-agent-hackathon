@@ -3,11 +3,11 @@ direct_task_generator:
     task_type: shida_d3c1_goal
     episode_length_s: 3600.0
     max_steps_per_episode: 100000
-    prompt: "Put the red cube onto the pink plate, then stack the yellow cube on top of it."
+    prompt: "Stack the cubes in pairs on the pink plate from left to right as seen by the robot. The first cube of each pair is the base and the second goes on top. Start a new stack after two cubes. If one cube remains, place it at the next stack position. Leave each stack stable for three seconds. Follow this colour sequence: red, yellow."
     stage_success_min_steps: 0
     stage_timeout_steps: 14400
   component_sections:
-    instruction_component: {instruction: "Put the red cube onto the pink plate, then stack the yellow cube on top of it.", topic: shida_d3c1}
+    instruction_component: {instruction: "Stack the cubes in pairs on the pink plate from left to right as seen by the robot. The first cube of each pair is the base and the second goes on top. Start a new stack after two cubes. If one cube remains, place it at the next stack position. Leave each stack stable for three seconds. Follow this colour sequence: red, yellow.", topic: shida_d3c1}
     termination_component:
       terms:
         mdp.time_out: {time_out: true}

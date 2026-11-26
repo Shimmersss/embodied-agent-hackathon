@@ -58,12 +58,16 @@ def reply(moving=True):
 
 
 class OnsiteTests(unittest.IsolatedAsyncioTestCase):
-    async def _relay(self, backend, n_requests, goal=None, fast_wait=0.3, run_dir=None):
+    async def _relay(self, backend, n_requests, goal=None, fast_wait=0.3, run_dir=None, grasp_feedback=False,
+                     audit_actions=False, guard_actions=False):
         received, got, closed = [], [], None
         async with serve(backend(received), "127.0.0.1", 0) as upstream:
             uri = f"ws://127.0.0.1:{upstream.sockets[0].getsockname()[1]}"
             relay = oh.OnsiteHarness(uri, {"Authorization": "Bearer test"},
-                                     agent_factory=lambda: oh.OnsiteAgent(agent_proxy, fast_wait=fast_wait), run_dir=run_dir)
+                                     agent_factory=lambda: oh.OnsiteAgent(agent_proxy, fast_wait=fast_wait,
+                                                                          grasp_feedback=grasp_feedback,
+                                                                          guard_actions=guard_actions), run_dir=run_dir,
+                                     audit_actions=audit_actions, guard_actions=guard_actions)
             async with serve(relay.handle, "127.0.0.1", 0) as server:
                 async with connect(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}") as client:
                     await client.recv()
@@ -75,6 +79,70 @@ class OnsiteTests(unittest.IsolatedAsyncioTestCase):
                     except ConnectionClosed as exc:
                         closed = exc.rcvd.code if exc.rcvd else None
         return received, got, closed
+
+    async def test_action_audit_keeps_ground_truth_and_stops_on_invalid_chunk(self):
+        import json
+        from pathlib import Path
+
+        original = reply()
+        invalid = unpack(original)
+        invalid["actions"]["left_ee"]["gripper"] = np.full(32, 1.89)
+        invalid = pack(invalid)
+
+        def backend(received):
+            async def run(ws):
+                await ws.send(pack({"action_horizon": 32, "row_dt_s": 0.0337}))
+                async for frame in ws:
+                    received.append(unpack(frame))
+                    await ws.send(original if len(received) == 1 else invalid)
+                    if len(received) == 2:
+                        await ws.wait_closed()
+                        return
+            return run
+
+        with tempfile.TemporaryDirectory() as path:
+            run_dir = Path(path)
+            _, got, closed = await self._relay(backend, 2, run_dir=run_dir, audit_actions=True)
+            self.assertEqual([frame for frame, _ in got], [original])
+            self.assertEqual(closed, 1011)
+            records = [json.loads(row) for row in next((run_dir / "action_audit").glob("*.jsonl")).read_text().splitlines()]
+            meta, good, bad = records
+            self.assertEqual(meta["action_horizon"], 32)
+            self.assertEqual(len(good["raw_actions"]["left_ee"]), 32)
+            self.assertIsNone(good["adjusted_actions"])
+            self.assertIn("wallx_ms", good)
+            self.assertIn("gripper range", bad["reason"])
+            failure_sample = next((run_dir / "calib").glob("*/01_state.json"))
+            self.assertEqual(json.loads(failure_sample.read_text())["instruction"], good["goal"])
+
+    async def test_action_audit_records_original_and_modified_chunks(self):
+        import json
+        from pathlib import Path
+        from unittest.mock import patch
+
+        original = unpack(reply())
+        adjusted = unpack(reply())
+        adjusted["actions"]["right_ee"]["position"] = original["actions"]["right_ee"]["position"] + 0.001
+        original, adjusted = pack(original), pack(adjusted)
+
+        def backend(received):
+            async def run(ws):
+                await ws.send(pack({"action_horizon": 32}))
+                async for frame in ws:
+                    received.append(unpack(frame))
+                    await ws.send(original)
+            return run
+
+        with tempfile.TemporaryDirectory() as path, patch.object(oh.OnsiteAgent, "guard_reply", return_value=adjusted):
+            run_dir = Path(path)
+            _, got, _ = await self._relay(backend, 1, run_dir=run_dir, fast_wait=3.0, grasp_feedback=True,
+                                          audit_actions=True, guard_actions=True)
+            self.assertEqual([frame for frame, _ in got], [adjusted])
+            trace = next((run_dir / "action_audit").glob("*.jsonl")).read_text().splitlines()
+            event = json.loads(trace[1])
+            self.assertNotEqual(event["instruction"], event["goal"])
+            self.assertAlmostEqual(event["raw_actions"]["right_ee"][0][0], 0.0)
+            self.assertAlmostEqual(event["adjusted_actions"]["right_ee"][0][0], 0.001)
 
     async def test_slow_planner_does_not_block_and_reply_is_byte_exact(self):
         rep = reply()
@@ -118,6 +186,63 @@ class OnsiteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(meta["state"]["left_ee"]["position"], [0.30, 0.27, 0.18])
         self.assertIn("left_ee", meta["response_first_rows"])
         self.assertEqual((sess[0] / "00_front.jpg").read_bytes(), b"image")
+
+    async def test_grasp_feedback_sends_pickup_first_and_keeps_action_bytes(self):
+        rep = reply()
+
+        def backend(received):
+            async def run(ws):
+                await ws.send(pack({"model": "mock"}))
+                async for frame in ws:
+                    received.append(unpack(frame))
+                    await ws.send(rep)
+            return run
+
+        received, got, _ = await self._relay(backend, 1, grasp_feedback=True)
+        self.assertEqual(received[0]["instruction"], "pick up the red tape roll")
+        self.assertEqual(got[0][0], rep)
+
+    def test_synchronous_guard_holds_tail_in_api_units(self):
+        agent = oh.OnsiteAgent(agent_proxy, grasp_feedback=True)
+        agent.feedback.instruction_for("put the red cube on the pink plate", agent.to_agent_request(observation(g=0.9)))
+        original = unpack(reply())
+        original["actions"]["left_ee"]["gripper"] = np.full(32, 0.9)
+        original["actions"]["right_ee"]["gripper"] = np.r_[np.full(5, 0.9), np.full(27, 0.05)]
+        original["model_metadata"] = {"valid_rows": 31}
+        adjusted = unpack(agent.guard_reply(pack(original)))
+        self.assertEqual(adjusted["model_metadata"], original["model_metadata"])
+        for arm in ("left_ee", "right_ee"):
+            rows = np.asarray(adjusted["actions"][arm]["position"])
+            np.testing.assert_array_equal(rows[:8], original["actions"][arm]["position"][:8])
+            np.testing.assert_allclose(rows[8:], np.repeat(rows[7:8], 24, axis=0))
+        self.assertAlmostEqual(adjusted["actions"]["right_ee"]["gripper"][-1], 0.05)
+        agent.pool.shutdown()
+
+    async def test_updated_d5_starts_with_card_selected_single_fold(self):
+        from unittest.mock import patch
+
+        class PinkFirst(FakeLLM):
+            def ask_json(self, system, content, **kw):
+                if "printed colour-order card" in system:
+                    return {"bars": ["pink", "white"]}
+                return super().ask_json(system, content, **kw)
+
+        rep = reply()
+
+        def backend(received):
+            async def run(ws):
+                await ws.send(pack({"model": "mock"}))
+                async for frame in ws:
+                    received.append(unpack(frame))
+                    await ws.send(rep)
+            return run
+
+        goal = "按色卡从上到下操作。每条毛巾对折一次，放入收纳盒再碰下一条。"
+        with patch.object(agent_proxy, "DeepSeek", return_value=PinkFirst()):
+            received, got, closed = await self._relay(backend, 1, goal=goal)
+        self.assertEqual([r["instruction"] for r in received], ["fold the pink towel in half once on the table"])
+        self.assertEqual(got[0][0], rep)
+        self.assertIsNone(closed)
 
     async def test_complete_closes_session_for_webui(self):
         def backend(received):
@@ -165,6 +290,18 @@ class ConversionTests(unittest.TestCase):
         self.assertAlmostEqual(float(r1["state"]["follow1_pos"][6]), 0.5, places=3)
         self.assertEqual(r1["views"]["camera_front"], "aW1hZ2U=")             # data-URL prefix stripped
         self.assertEqual(agent_proxy.proprio(r1["state"])["left"]["opening"], 0.5)
+
+    def test_optional_joint_angles_are_forwarded_to_feedback(self):
+        agent = oh.OnsiteAgent(agent_proxy)
+        frame = observation()
+        frame["observation"]["extra_state"] = {
+            "follow1_joints": [0.2, -0.5, 0.1, 1.4, 0.0, 0.2],
+            "follow2_joints": ["invalid"],
+        }
+        state = agent.to_agent_request(frame)["state"]
+        np.testing.assert_allclose(state["left_arm_joints"], frame["observation"]["extra_state"]["follow1_joints"])
+        self.assertNotIn("right_arm_joints", state)
+        self.assertIn("follow2_pos", state)
 
 
 if __name__ == "__main__":

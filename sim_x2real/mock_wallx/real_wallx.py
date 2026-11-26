@@ -17,6 +17,7 @@ pose itself (speed-limited), like the real robot client's homing command.
 
 Key: $WALLX_KEY_FILE (default /home/chase/LZX/shida/agent/.wallx_key). It is never logged.
 Log: $WALLX_LOG (jsonl, one line per request).
+WALLX_SIM_OFFSET_L / WALLX_SIM_OFFSET_R: optional x,y,z translation in metres for simulated API targets.
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ import json
 import os
 import sys
 import time
+from uuid import uuid4
 
 import msgpack
 import msgpack_numpy
@@ -36,6 +38,7 @@ from websockets.sync.server import serve
 
 URL = os.environ.get("WALLX_ENDPOINT", "wss://maas-api.x2robot.com/v1/vla/wallx")
 KEY_FILE = os.environ.get("WALLX_KEY_FILE", "/home/chase/LZX/shida/agent/.wallx_key")
+RECV_TIMEOUT_S = float(os.environ.get("WALLX_RECV_TIMEOUT_S", "90"))
 EMBODIMENT = os.environ.get("WALLX_EMBODIMENT", "quanta_x1_pro/gripper-g")
 GRIP_MAX = 4.6 if EMBODIMENT.endswith("gripper-h") else 1.526
 LOG = os.environ.get("WALLX_LOG", "/home/chase/LZX/shida/state/wallx_log.jsonl")
@@ -60,8 +63,9 @@ LIFT_CMD = float(os.environ.get("SHIDA_LIFT", "0.379"))
 #   write SHIDA_AGENT_DONE_FILE (the sim ends the episode, as the operator would in WebUI) and never reconnect.
 IMG_FMT = os.environ.get("WALLX_IMG_FORMAT", "bytes")
 ONSITE = os.environ.get("WALLX_ONSITE", "") == "1"
+ONSITE_SETTLE = ONSITE and os.environ.get("WALLX_ONSITE_SETTLE") == "1"
 DONE_FILE = os.environ.get("SHIDA_AGENT_DONE_FILE", "")
-SESSION = {"complete": False}
+SESSION = {"complete": False, "settle_chunks": 0, "settle_ready": 0}
 
 
 class TaskComplete(Exception):
@@ -70,8 +74,17 @@ class TaskComplete(Exception):
 
 EXEC = int(os.environ.get("WALLX_EXEC", "32"))
 USE_RTC = EXEC <= H - 2 and os.environ.get("WALLX_RTC", "1") != "0"
+USE_HISTORY = os.environ.get("WALLX_USE_HISTORY") == "1"
 RTC = {"inst": None, "prev": None}
 ARMS = (("left", "follow1_pos", "left_ee"), ("right", "follow2_pos", "right_ee"))
+SIM_TARGET_OFFSETS = {}
+for arm, env_name in (("left", "WALLX_SIM_OFFSET_L"), ("right", "WALLX_SIM_OFFSET_R")):
+    value = os.environ.get(env_name)
+    if value:
+        translation = np.asarray(value.split(","), dtype=float)
+        if translation.shape != (3,) or not np.isfinite(translation).all():
+            raise ValueError(f"{env_name} must contain three finite x,y,z values in metres")
+        SIM_TARGET_OFFSETS[arm] = translation
 
 
 def log(**kw):
@@ -100,7 +113,10 @@ def api_to_sim(block: dict, arm: str, lift: float) -> np.ndarray:
     g = np.asarray(block["gripper"], float).reshape(-1)
     n = min(len(p), len(rpy), len(g))
     out = np.zeros((n, 7), np.float32)
-    out[:, 0:3] = p[:n] - offset(lift) - HOME[arm]
+    pos = p[:n] - offset(lift) - HOME[arm]
+    if arm in SIM_TARGET_OFFSETS:
+        pos += SIM_TARGET_OFFSETS[arm]
+    out[:, 0:3] = pos
     out[:, 3:6] = R.from_euler("xyz", rpy[:n]).as_euler("xyz")
     out[:, 6] = np.clip(g[:n] / GRIP_MAX, 0.0, 1.0)
     return out
@@ -136,7 +152,7 @@ class Api:
                 if self.ws is None:
                     self._connect()
                 self.ws.send(msgpack.packb(payload, use_bin_type=True, default=msgpack_numpy.encode))
-                return msgpack.unpackb(self.ws.recv(timeout=90), raw=False, object_hook=msgpack_numpy.decode)
+                return msgpack.unpackb(self.ws.recv(timeout=RECV_TIMEOUT_S), raw=False, object_hook=msgpack_numpy.decode)
             except ConnectionClosed as exc:
                 if ONSITE and exc.rcvd is not None and exc.rcvd.code == 1000:
                     self.ws = None
@@ -196,7 +212,7 @@ PROBE_DIR = os.environ.get("WALLX_PROBE_DIR", "")      # view probe: save the ca
 PROBE = {"n": 0}
 
 
-def handle(req):
+def handle(req, history_session=None):
     state = req.get("state") or {}
     lift = float(np.asarray(state.get("lift", [0.379]), float).reshape(-1)[0])
     head = np.asarray(state.get("head_pos", [0.0, 0.45]), float).reshape(-1)[:2]
@@ -215,6 +231,15 @@ def handle(req):
         return hold(state, lift, head)
     if SESSION["complete"]:                      # the onsite agent ended the session: hold until the sim stops
         return hold(state, lift, head)
+    if ONSITE_SETTLE and SESSION["settle_chunks"] < 16 and SESSION["settle_ready"] < 2:
+        # The simulator starts with its head pitched up. The field client is
+        # already positioned before the first observation is sent.
+        ready = float(np.max(np.abs(head - HEAD_CMD))) < 0.02 and abs(lift - LIFT_CMD) < 0.01
+        SESSION["settle_ready"] = SESSION["settle_ready"] + 1 if ready else 0
+        SESSION["settle_chunks"] += 1
+        log(event="onsite_settle", chunk=SESSION["settle_chunks"], head_rad=head.tolist(), lift_m=lift, ready=ready)
+        if SESSION["settle_ready"] < 2:
+            return hold(state, lift, head)
     if not inst or inst == "conformance check":
         RTC["prev"] = None
         return hold(state, lift, head)
@@ -231,6 +256,13 @@ def handle(req):
         },
         "return_body": {"car_pose": False, "head_pose": False, "lift": False},
     }
+    if ONSITE:
+        joints = {f"follow{i}_joints": np.asarray(state[f"{arm}_arm_joints"], float).tolist()
+                  for i, (arm, _, _) in enumerate(ARMS, 1) if f"{arm}_arm_joints" in state}
+        if joints:
+            payload["observation"]["extra_state"] = joints
+    if history_session is not None:
+        payload.update(use_history=True, session_id=history_session)
     rtc = bool(USE_RTC and RTC["prev"] is not None and RTC["inst"] == inst)
     if rtc:
         payload.update(use_rtc=True, inference_delay=1, prev_action_chunk={
@@ -267,25 +299,35 @@ def handle(req):
         summary[arm] = {"state": np.round(s, 3).tolist(), "first": np.round(chunk[0], 3).tolist(),
                         "last": np.round(chunk[-1], 3).tolist(),
                         "travel_cm": round(float(np.linalg.norm(chunk[-1, :3] - s[:3])) * 100, 1)}
+        if os.environ.get("WALLX_TRACE_EXEC") == "1" or os.environ.get("AGENT_HEAD_DEPTH_TRACE") == "1":
+            prefix = chunk[:EXEC]
+            opened = np.flatnonzero(chunk[:, 6] >= 0.17)
+            summary[arm].update(executed_last=np.round(prefix[-1], 4).tolist(),
+                                executed_open_max=round(float(np.max(prefix[:, 6])), 4),
+                                first_open_row=int(opened[0]) if opened.size else None)
     if os.environ.get("WALLX_LOG_IMGHASH"):     # speed test: detect stale camera frames (same bytes twice)
         import hashlib
         summary["img"] = {k: hashlib.md5(str(v).encode() if isinstance(v, str) else v).hexdigest()[:8]
                           for k, v in payload["observation"]["images"].items()}
     log(event="chunk", instruction=inst, ms=ms, rtc=rtc, rtc_info=resp.get("rtc"), valid_rows=resp.get("valid_rows"),
+        history=resp.get("history") if history_session is not None else None,
         warnings=resp.get("input_warnings") or None, grip_check=resp.get("grip_check"), **summary)
     return out
 
 
 def handler(ws):
+    history_session = uuid4().hex if USE_HISTORY else None
     ws.send(msgpack.packb({"server": "real_wallx_bridge", "action_horizon": H}))
     for raw in ws:
         req = msgpack.unpackb(raw, object_hook=msgpack_numpy.decode)
-        ws.send(msgpack.packb(handle(req), default=msgpack_numpy.encode))
+        ws.send(msgpack.packb(handle(req, history_session), default=msgpack_numpy.encode))
 
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8003
     API = Api()
-    log(event="bridge_start", port=port, embodiment=EMBODIMENT, frame=FRAME, exec_rows=EXEC, rtc=USE_RTC)
+    log(event="bridge_start", port=port, embodiment=EMBODIMENT, frame=FRAME, exec_rows=EXEC, rtc=USE_RTC,
+        recv_timeout_s=RECV_TIMEOUT_S, use_history=USE_HISTORY,
+        sim_target_offsets_m={arm: xyz.tolist() for arm, xyz in SIM_TARGET_OFFSETS.items()})
     with serve(handler, "127.0.0.1", port, max_size=None, compression=None) as s:
         s.serve_forever()

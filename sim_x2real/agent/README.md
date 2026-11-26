@@ -71,10 +71,31 @@ SHIDA_BACKEND=real shida/agent/run_case.sh r1 d1c1            # 仿真每次执�
 SHIDA_BACKEND=real WALLX_EXEC=8 shida/agent/run_case.sh r1 d1c1   # 每次只执行 8 行，开启 RTC，Agent 的计时按比例放大
 ```
 
+D1/D3 的 `struct` 可用 `AGENT_GRASP_FEEDBACK=1` 启用抓取反馈。夹爪闭合后，Agent 用两帧新腕图和实测末端抬升确认抓持，再发送持物放置指令。32 行同步仿真可截住闭爪后的动作，并限制确认前的搬运。RTC 下根据相邻请求的观测切换指令。
+
+仿真可用 `SHIDA_GRASP_SENSORS=1` 增加两臂关节角和实测夹口间距，以及 `SHIDA_HEAD_DEPTH=1` 增加头部深度。双指连续闭空会重抓。腕图未看到目标时，可以用头部目标颜色、指尖附近的深度高度和实测夹口间距共同确认。`AGENT_GRASP_INLINE=1` 在首次抓取和第一次重试沿用完整放置指令，连续失败时改用单独的重抓指令。`AGENT_TAPE_GRASP_RIM=outer` 可用于丝带卷外圈提示对照。
+
+仿真中的既有对照用 `SHIDA_MAX_WALL_S=480` 从首个评分采样计时。正式口径对照增加 `SHIDA_WALL_CLOCK_START=motion`，以首次在观测中测得关节动作作为起点。`motion_start_episode_s` 记录启动用时，`wall_elapsed_s` 是评分采样时间，`wall_stop_s` 是停机检查时间。
+
+`WALLX_RECV_TIMEOUT_S` 控制仿真桥接等待动作块的单次时长，超时后仍按原策略重新连接。默认 90 秒。
+
+仿真 `struct` 可用 `AGENT_WAIT_FOR_PLAN=1` 在首个子指令生成前保持当前位姿，用于对照题目原文在规划期间是否会引发提前操作。
+
+仿真对照可用 `AGENT_CONFIRM_HOLD=1` 在首次确认已完成的子步骤后保持位姿，直到下一次复核。`AGENT_VISUAL_ORDER=1` 允许 D2、D4 在任务允许自由排序时根据当前画面选择先处理的目标。`AGENT_GRASP_RELEASE_RECOVERY=1` 在已确认抓持后连续观测到张爪或夹空时，重新开启抓取检查。桥接可用 `WALLX_USE_HISTORY=1` 为每个连接启用官方 API 的观测历史。
+
+`AGENT_RGBD_ALIGN=1` 在真实 WALL‑X 的仿真 struct 链路启用合爪修正。同步配置使用 `WALLX_RTC=0`、`SHIDA_HEAD_DEPTH=1`、`AGENT_HEAD_DEPTH_TRACE=1`、`SHIDA_GRASP_SENSORS=1`。`WALLX_EXEC` 应与仿真的 `execute_horizon` 一致。控制使用注册后的头部 RGB‑D、单臂末端姿态和实测指尖中点，把得到的接触偏差转换到升降轴坐标系，限制单个观测周期的修正行程。提起后用新腕图、夹口和关节运动复核抓持。若目标被挡或多个候选接近，保留模型动作。`rgbd_trial_audit.py` 单独读取仿真轨迹，计算合爪偏差和物体抬升，用于复盘。
+
+`AGENT_RGBD_CARRY_Z=1` 可独立对照盘外提前降爪。在抓持确认且头部 RGB‑D 唯一定位到目标盘时，夹爪进入盘内前保持离桌高度和夹持。到盘后的落放仍由 WALL‑X 执行。
+
 `real_wallx.py` 做的转换：
 - 手臂状态从仿真的“相对复位位姿”换成 `lift_link` 坐标系下的绝对位姿（API 的训练工作空间是 x −0.12…0.90、y ±0.72、z −0.25…0.85 m，按地面坐标系会被判为超范围）；
-- 夹爪 0–1 对应 API 的 0–1.526（G 夹爪）；
-- 头部固定低头 0.45 rad、升降固定 0.379 m，只让 WALLX 控制双臂；
+- G 型仿真归一化夹爪 0–1 对应公开 API 字段 0–1.526。现场 G 型的物理最大张角为 1.89 rad；
+- 头部固定低头 0.24 rad、升降固定 0.379 m，只让 WALLX 控制双臂；
 - “Return both arms to the home position.” 不发给 WALLX，由转接层自己慢速回到复位位姿；
 - websocket 必须关闭压缩，否则服务器返回 502。
 WALLX key 在 4090 上的 `/home/chase/LZX/shida/agent/.wallx_key`（权限 600），不进日志。每次请求记录在 case 目录的 `wallx_log.jsonl`。
+
+
+## 新版 D3 / D5
+
+任务文本包含新版规则时，Agent 等色卡步骤生成后才开始操作。D3 为每组独立生成底块和顶块指令，并复核盘内左右位置与组内支撑。D5 为卡中每种颜色生成一次对折和一次入盒，确认整条毛巾松爪后都在盒内再进到下一种颜色。复核发现折层被掀开时恢复当前折层。真实 WALL‑X 的主动抓取反馈按原配置启用，D5 的折叠和入盒使用多视图状态复核。

@@ -1,10 +1,12 @@
-"""Generate X2Real scene/task/suite YAML for 石大极客队 D1-D3 (Quanta X1, robot at origin, table top 0.75).
+"""Generate X2Real scene/task/suite YAML for 石大极客队 demos (Quanta X1, robot at origin, table top 0.75).
 
 Layouts are kept inside the measured top-down reach of Quanta X1 at lift 0.379
 (x 0.36-0.52 m, |y| <= 0.28 m, TCP z <= 0.86 m). Writes into ./defination/.
 """
 import math
 from pathlib import Path
+
+from gen_cases import shida_cases, write as write_case
 
 ROOT = Path(__file__).resolve().parent / "defination"
 (ROOT / "shida").mkdir(parents=True, exist_ok=True)
@@ -18,19 +20,6 @@ def q(yaw):
 
 # id: (asset, x, y, z_origin, yaw, tags)
 LAYOUTS = {
-    "d3": {
-        "instr": "Stack the cubes on the pink plate in the card's colour order from bottom to top - red, yellow, green, blue.",
-        "goal": "Stack four cubes on the pink plate in the colour order shown on the card.",
-        "objects": {
-            "cube_red": ("shida_cube_red", 0.44, 0.20, TZ + 0.0135, 0.5, ["block"]),
-            "cube_yellow": ("shida_cube_yellow", 0.50, 0.23, TZ + 0.0135, -0.3, ["block"]),
-            "cube_green": ("shida_cube_green", 0.44, -0.20, TZ + 0.0135, 0.2, ["block"]),
-            "cube_blue": ("shida_cube_blue", 0.50, -0.23, TZ + 0.0135, 0.7, ["block"]),
-            "plate_pink": ("shida_plate_pink", 0.385, 0.0, TZ + 0.002, 0.0, ["plate"]),
-            "card": ("shida_card_cube", 0.62, 0.32, TZ + 0.0002, 0.0, ["card"]),
-        },
-        "episode_s": 480,
-    },
     "d1": {
         "instr": "Put the tape rolls into the brown box in the card's colour order from top to bottom - red, black, earth yellow, purple.",
         "goal": "Pick the four tape rolls into the box in the order shown on the card.",
@@ -96,14 +85,6 @@ def zone(name, obj, ref, xy, z, vel=0.05, steps=15, latch=True, footprint=False)
 
 def stages(demo):
     """[(stage_id, label, success_terms_yaml)]"""
-    if demo == "d3":
-        out = []
-        for k, c in enumerate(["cube_red", "cube_yellow", "cube_green", "cube_blue"], 1):
-            z = 0.003 + 0.0125 + 0.025 * (k - 1)
-            out.append((f"layer{k}", f"layer {k}: {c} stacked", zone(f"{c}_on_layer{k}", c, "plate_pink", 0.045, (z - 0.01, z + 0.01))))
-        keep = "".join(zone(f"{c}_still_layer{k}", c, "plate_pink", 0.045, (0.0055 + 0.025 * k, 0.0255 + 0.025 * k), steps=1, latch=False)
-                       for k, c in enumerate(["cube_red", "cube_yellow", "cube_green", "cube_blue"]))
-        return out, keep
     if demo == "d1":
         out = []
         for k, t in enumerate(["tape_red", "tape_black", "tape_dirty_yellow", "tape_purple"], 1):
@@ -143,6 +124,8 @@ def stages(demo):
 
 
 def write(demo):
+    if demo in ("d3", "d5"):
+        return write_case(demo, shida_cases.CASES[demo])
     L = LAYOUTS[demo]
     objs = "".join(f"- {{id: {i}, asset: {{type: asset_id, id: {a}}}, semantic_tags: {tags}}}\n"
                    for i, (a, x, y, z, yaw, tags) in L["objects"].items())
@@ -301,5 +284,6 @@ solver_params:
   fabric_skip: true
 """)
 
-for d in ("d1", "d2", "d3", "d4"):
-    write(d)
+if __name__ == "__main__":
+    for d in (*LAYOUTS, "d3", "d5"):
+        write(d)

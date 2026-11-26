@@ -48,6 +48,27 @@ def d1_order(order, src="right", dst="left"):
     return out + [HOME]
 
 
+CUBE = {"R": "red", "Y": "yellow", "G": "green", "B": "blue"}
+
+
+def d3_pairs(order, arm="right"):
+    steps = []
+    for i, c in enumerate(order):
+        cube = f"{CUBE[c]} cube"
+        if i % 2:
+            place = on(cube, CUBE[order[i - 1]])
+        else:
+            position = "center" if len(order) == 2 else "left side" if i == 0 else "right side"
+            place = f"Place the {cube} on the {position} of the pink plate."
+        steps += [pick(cube, arm), place]
+    return steps + [HOME]
+
+
+def d5_towels(order):
+    return [step for colour in order for step in (f"Fold the {colour} towel in half once on the table.",
+                                                   f"Put the folded {colour} towel fully inside the brown box.")] + [HOME]
+
+
 PLANS = {
     "d1c1": {"steps": relay(TAPE["R"], "right", "left", box) + [HOME]},
     "d1c2": {"steps": relay(TAPE["P"], "right", "left", box) + [HOME]},
@@ -81,21 +102,18 @@ PLANS = {
                        pick("battery", "right"), plate("battery", "red"),
                        pick("tissue pack", "right"), plate("tissue pack", "yellow"), HOME]},
 
-    "d3c1": {"steps": [pick("red cube", "right"), plate("red cube", "pink"), pick("yellow cube", "right"), on("yellow cube", "red"), HOME]},
-    "d3c2": {"steps": [pick("green cube", "right"), plate("green cube", "pink"), pick("blue cube", "right"), on("blue cube", "green"), HOME]},
-    "d3c3": {"steps": [pick("red cube", "right"), plate("red cube", "pink"), pick("yellow cube", "right"), on("yellow cube", "red"),
-                       pick("green cube", "right"), on("green cube", "yellow"), pick("blue cube", "right"), on("blue cube", "green"), HOME]},
-    # plate moved right-back, cubes in touching pairs front-left; card B G Y R: relay every cube
-    "d3c4": {"steps": [*relay("blue cube", "left", "right", lambda o: plate(o, "pink")),
-                       *relay("green cube", "left", "right", lambda o: on(o, "blue")),
-                       *relay("yellow cube", "left", "right", lambda o: on(o, "green")),
-                       *relay("red cube", "left", "right", lambda o: on(o, "yellow")), HOME]},
-    "d3c5": {"steps": [pick("red cube", "right"), plate("red cube", "pink"), pick("yellow cube", "right"), on("yellow cube", "red"),
-                       pick("green cube", "right"), on("green cube", "yellow"), pick("blue cube", "right"), on("blue cube", "green"), HOME],
-             # the referee took the green cube off the top and put it back on the table
-             "on_disturb": [pick("green cube", "right"), on("green cube", "yellow"), pick("blue cube", "right"), on("blue cube", "green"), HOME]},
-    "d3c6": {"steps": [pick("yellow cube", "right"), plate("yellow cube", "pink"), pick("red cube", "right"), on("red cube", "yellow"),
-                       pick("blue cube", "right"), on("blue cube", "red"), pick("green cube", "right"), on("green cube", "blue"), HOME]},
+    "d3c1": {"steps": d3_pairs("RY")},
+    "d3c2": {"steps": d3_pairs("GB")},
+    "d3c3": {"steps": d3_pairs("RYGB")},
+    "d3c4": {"steps": d3_pairs("BGYR", arm="left")},
+    "d3c5": {"steps": d3_pairs("RYGB"), "on_disturb": d3_pairs("RYGB")[2:]},
+    "d3c6": {"steps": d3_pairs("YRBG")},
+    "d5c1": {"steps": d5_towels(["white"])},
+    "d5c2": {"steps": d5_towels(["pink"])},
+    "d5c3": {"steps": d5_towels(["white"])},
+    "d5c4": {"steps": d5_towels(["white", "pink"])},
+    "d5c5": {"steps": d5_towels(["white"]), "on_disturb": d5_towels(["white"])},
+    "d5c6": {"steps": d5_towels(["white"])},
 
     "d4c1": {"steps": [TOWEL, HOME]},
     "d4c2": {"steps": [TOWEL, HOME, pick("battery", "left"), box("battery"), HOME]},
@@ -124,12 +142,14 @@ STRATEGY = {
 - A bottle lying on its side: "Pick up the drink bottle with the <arm> arm." then "Stand the drink bottle upright on the blue plate."
 - Use the arm on the item's side; relay through the hand-over spot when the plate is on the other side of the centre line.
 - If a person swaps plates (items already on them move along), re-plan from the plates' current positions; do not move items again.""",
-    "d3": """Cube tower on the pink plate (demo D3): the card's TOP bar is the BOTTOM cube. A cube whose colour is not on the
-card is never touched; with "only X and Y" use exactly those cubes.
-- First cube: "Place the <cube> onto the pink plate."; every next cube: "Place the <cube> on top of the <previous colour> cube."
-- Use the arm on the cubes' side when the plate is near the centre; when the plate is clearly on the other side, relay each cube
-  through the hand-over spot so that the plate-side arm does the stacking.
-- If the top cube is taken off by a person, put it back on top of the cube below before continuing.""",
+    "d3": """Read the bars from top to bottom. Build pairs from the robot's left to right in the pink plate.
+Put the first cube of each pair directly on the plate and its partner on top of that base. Keep an odd last cube
+as a separate base. Leave each stack stable for three seconds. Restore the first pair if its top cube is removed
+before continuing. Leave colours absent from the card alone.""",
+    "d5": """Read the white and pink bars from top to bottom. The towels start flat. Fold the selected towel in half
+once on the table and release. Regrasp both layers, put the entire towel into the box and release. Use the
+next colour only after the towel is completely inside. Fabric can curve along the box walls. If a person opens
+the fold before the towel goes in, restore its single fold first.""",
     "d4": """Towel and box (demo D4): first "Fold the towel over to the far side of the table with both arms." (both grippers
 pinch the two near corners and lay the towel over towards the far side), then "Return both arms to the home position.".
 Check that no item is still covered; if the towel is (put) back over items, fold it again.
@@ -141,7 +161,7 @@ Check that no item is still covered; if the towel is (put) back over items, fold
 def demo_of(task: str) -> str | None:
     t = task.lower()
     if "towel" in t:
-        return "d4"
+        return "d5" if "fold" in t and "card" in t else "d4"
     if "cube" in t:
         return "d3"
     if "plate" in t or "trash" in t or "waste" in t:
@@ -156,6 +176,7 @@ EXAMPLE = {   # one worked example per demo (a different case than most tests), 
     "d2": ("Plates back left-to-right blue, red, yellow; items in front.", "d2c3"),
     "d3": ("Plate in the centre, cubes on the right, card: red, yellow, green, blue.", "d3c3"),
     "d4": ("Box on the left, four items under the towel in the centre.", "d4c3"),
+    "d5": ("Two towels, box to the left, card: white then pink.", "d5c4"),
 }
 
 

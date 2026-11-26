@@ -12,56 +12,68 @@
   "cube_green",
   "cube_blue"
  ],
- "stack_bottom_to_top": [
-  "cube_red",
-  "cube_yellow",
-  "cube_green",
-  "cube_blue"
+ "stacks_left_to_right": [
+  [
+   "cube_red",
+   "cube_yellow"
+  ],
+  [
+   "cube_green",
+   "cube_blue"
+  ]
  ],
  "objects": {
   "cube_red": {
+   "stack": 1,
    "level": 1,
    "pos": [
-    0.5326,
-    0.0004,
-    0.7644
+    0.5325,
+    0.0377,
+    0.7646
    ],
    "height_ok": true,
-   "offset_to_below_mm": 2.7
+   "offset_mm": 2.6,
+   "stable_3s": true
   },
   "cube_yellow": {
+   "stack": 1,
    "level": 2,
    "pos": [
     0.5309,
-    -0.0002,
-    0.7889
+    0.0364,
+    0.7894
    ],
    "height_ok": true,
-   "offset_to_below_mm": 1.9
+   "offset_mm": 2.0,
+   "stable_3s": true
   },
   "cube_green": {
-   "level": 3,
+   "stack": 2,
+   "level": 1,
    "pos": [
-    0.5299,
-    -0.0012,
-    0.8135
+    0.5326,
+    -0.0384,
+    0.7646
    ],
    "height_ok": true,
-   "offset_to_below_mm": 1.4
+   "offset_mm": 3.0,
+   "stable_3s": true
   },
   "cube_blue": {
-   "level": 4,
+   "stack": 2,
+   "level": 2,
    "pos": [
-    0.5286,
-    -0.0006,
-    0.8383
+    0.5311,
+    -0.0376,
+    0.7894
    ],
    "height_ok": true,
-   "offset_to_below_mm": 1.4
+   "offset_mm": 1.8,
+   "stable_3s": true
   }
  },
  "success": true,
- "sim_time": 44.2,
+ "sim_time": 45.1,
  "events": [
   {
    "action": "read_card",
@@ -90,15 +102,16 @@
   {
    "action": "touch",
    "side": "left",
-   "z": 0.7679,
+   "z": 0.768,
    "with_": [
     "plate_pink"
    ],
    "t": 11.02
   },
   {
-   "action": "stacked",
+   "action": "placed",
    "obj": "cube_red",
+   "stack": 1,
    "level": 1,
    "t": 12.32
   },
@@ -113,15 +126,16 @@
   {
    "action": "touch",
    "side": "left",
-   "z": 0.7923,
+   "z": 0.7924,
    "with_": [
     "cube_red"
    ],
    "t": 20.56
   },
   {
-   "action": "stacked",
+   "action": "placed",
    "obj": "cube_yellow",
+   "stack": 1,
    "level": 2,
    "t": 21.86
   },
@@ -136,17 +150,18 @@
   {
    "action": "touch",
    "side": "right",
-   "z": 0.8174,
+   "z": 0.768,
    "with_": [
-    "cube_yellow"
+    "plate_pink"
    ],
-   "t": 30.1
+   "t": 30.08
   },
   {
-   "action": "stacked",
+   "action": "placed",
    "obj": "cube_green",
-   "level": 3,
-   "t": 31.4
+   "stack": 2,
+   "level": 1,
+   "t": 31.38
   },
   {
    "action": "grasp",
@@ -154,22 +169,23 @@
    "obj": "cube_blue",
    "ok": true,
    "gap": 0.0243,
-   "t": 35.7
+   "t": 35.68
   },
   {
    "action": "touch",
    "side": "right",
-   "z": 0.8418,
+   "z": 0.7924,
    "with_": [
     "cube_green"
    ],
-   "t": 39.66
+   "t": 39.62
   },
   {
-   "action": "stacked",
+   "action": "placed",
    "obj": "cube_blue",
-   "level": 4,
-   "t": 40.96
+   "stack": 2,
+   "level": 2,
+   "t": 40.92
   }
  ]
 }

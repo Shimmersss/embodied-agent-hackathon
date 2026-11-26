@@ -1,7 +1,14 @@
-# sim_x2real：在官方 X2Real 仿真里跑 D1–D4（方案 A）
+# sim_x2real：官方 X2Real 仿真
 
-在 4090 主机（`ssh -p 6022 chase@www.shimmer.help`）上，用自变量官方仿真 X2Real 搭了本队 D1–D4 的场景，
-由“模拟 WALLX”服务驱动量子1号完成任务并自动评分、录视频。
+4090 上的 D1–D5 能力调试使用真实 WALL‑X（`SHIDA_BACKEND=real`）。
+
+- **D3** 从上到下读卡，在粉盘上从机器人视角由左到右两两堆叠。末组只有一块时单独放在下一位置。松爪后检查三秒稳定性。干扰用例在第一堆稳定后取下顶块。
+- **D1** `d1a` 沿用 C1 摆场，按 2026-11-26 官方公开说明核对整卷低于盒沿、位于盒壁以内，使用内部复测权重。
+- **D5** 历史 C1–C6 沿用原摆场。根据 2026-11-26 官方 A 榜公开说明，`d5a` 复测两条平铺的 400 × 300 mm 毛巾。按色卡逐条对折一次，放入 250 × 180 × 75 mm 盒并松爪，再处理下一条。布料可以沿盒壁弯曲。复测分值用于内部比较。
+- `d3` 和 `d5` 分别使用 `d3c3`、`d5c4` 任务配置。C1–C6 和布局变体是内部开发用例，结果标记为 `team_design_v2`。新版 A 榜等待主办方下发。
+- `shida/agent/run_case.sh <独立标签> d3c3 d5c3` 读取独立的真实 API、轨迹和分数日志。运行时设 `SHIDA_BACKEND=real AGENT_VARIANT=struct`。
+
+下面保存早期脚本场景验证的结果与约束。
 
 ## 调用链
 
@@ -19,7 +26,7 @@ X2Real（Isaac Sim 6.0.1，量子1号 ex001 全身，G 夹爪）
 `mock_wallx.py` **不看图像**，靠 `hook/shida_state_hook.py` 在每次请求前导出的物体真实位姿（以及毛巾节点坐标）规划抓取。
 所以这里的成功只证明：场景、协议、时序、IK 可达性、评分都是通的；**不代表 WALLX 零样本能做到同样的效果**。
 
-## 最终结果（2026-11-23，严格评分：最后一个阶段检查全部物品的最终状态）
+## 历史脚本结果（2026-11-23，当时的任务与评分规则）
 
 | Demo | 得分 | 仿真用时 | 视频 |
 |---|---|---|---|
@@ -37,12 +44,12 @@ X2Real（Isaac Sim 6.0.1，量子1号 ex001 全身，G 夹爪）
 | 路径 | 作用 | 4090 上的位置 |
 |---|---|---|
 | `shida_x2real/make_assets.py` | 生成道具 USD（桌子、方块、盘子、胶带、盒子、瓶子、电池、纸巾、牌盒、提示卡、毛巾网格），尺寸颜色同 `sim/qx/scene.py` | `/home/chase/LZX/shida/assets_usd/` |
-| `shida_x2real/gen_tasks.py` | 生成 D1–D4 场景 / 任务 / 评测套件 YAML | `x2real/manaenv/defination/shida/`、`shida_d*_suite.yaml` |
+| `shida_x2real/gen_tasks.py` | 生成独立 Demo 配置，D3/D5 使用 `gen_cases.py` 的同一套规则 | `x2real/manaenv/defination/shida/`、`shida_d*_suite.yaml` |
 | `hook/shida_assets.py` | 注册上述道具为 X2Real 资产（毛巾为 FEM 表面可变形体） | `/home/chase/LZX/shida/hook/` |
 | `hook/shida_terms.py` | 自定义评分项：毛巾不再盖住物品、毛巾在桌面上 | 同上 |
 | `hook/shida_state_hook.py` | 每次策略请求前导出世界状态到 `shida/state/world.json`（仅调试用） | 同上 |
 | `hook/run_shida.sh` | 启动某个 Demo：`run_shida.sh d3` | 同上 |
-| `mock_wallx/mock_wallx.py` | 模拟 WALLX：按指令关键词选 D1–D4 脚本；闭环路点跟踪、抓取检查与重试、工作空间限位 | `/home/chase/LZX/shida/mock_wallx/` |
+| `mock_wallx/mock_wallx.py` | 模拟 WALLX：按指令关键词选 D1–D5 诊断脚本；闭环路点跟踪、抓取检查与重试、工作空间限位 | `/home/chase/LZX/shida/mock_wallx/` |
 | `mock_wallx/restart_services.sh` | 同时重启 mock（8002）与官方网关（8001） | 同上 |
 | `runs/` | 拉回本地的视频与截图 | — |
 
@@ -54,11 +61,11 @@ X2Real（Isaac Sim 6.0.1，量子1号 ex001 全身，G 夹爪）
 ```bash
 ssh -p 6022 chase@www.shimmer.help
 cd /home/chase/LZX
-shida/run_all.sh r7 d3 d1 d2 d4        # 依次跑，日志在 logs/，结果在 outputs/shida_d*/
+SHIDA_BACKEND=real AGENT_VARIANT=struct shida/agent/run_case.sh teamv2 d3c3 d5c3
 ```
 
-单跑：`shida/mock_wallx/restart_services.sh && shida/hook/run_shida.sh d3`。
-结果：`outputs/shida_d3/shida_quanta_d3_env/evaluation_report.jsonl`（分数）、`videos/combined/episode_*.mp4`（三路相机拼接）。
+每局的 API 动作、轨迹和评分位于 `shida/state/cases/<case>_<tag>/`。需要录制三路画面时可设 `SHIDA_VIDEO=1`。
+
 
 ## 实测得到的量子1号参数（lift 0.379 m）
 

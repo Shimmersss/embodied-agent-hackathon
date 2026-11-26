@@ -3,11 +3,11 @@ direct_task_generator:
     task_type: shida_d3b3_goal
     episode_length_s: 3600.0
     max_steps_per_episode: 100000
-    prompt: "Stack the cubes on the pink plate in the colour order shown on the card: the top bar of the card is the bottom of the tower."
+    prompt: "Stack the cubes in pairs on the pink plate from left to right as seen by the robot. The first cube of each pair is the base and the second goes on top. Start a new stack after two cubes. If one cube remains, place it at the next stack position. Leave each stack stable for three seconds. Read the colour card from top to bottom. Read exactly 4 colour bars."
     stage_success_min_steps: 0
     stage_timeout_steps: 14400
   component_sections:
-    instruction_component: {instruction: "Stack the cubes on the pink plate in the colour order shown on the card: the top bar of the card is the bottom of the tower.", topic: shida_d3b3}
+    instruction_component: {instruction: "Stack the cubes in pairs on the pink plate from left to right as seen by the robot. The first cube of each pair is the base and the second goes on top. Start a new stack after two cubes. If one cube remains, place it at the next stack position. Leave each stack stable for three seconds. Read the colour card from top to bottom. Read exactly 4 colour bars.", topic: shida_d3b3}
     termination_component:
       terms:
         mdp.time_out: {time_out: true}

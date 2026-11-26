@@ -3,11 +3,11 @@ direct_task_generator:
     task_type: shida_d5c3_goal
     episode_length_s: 3600.0
     max_steps_per_episode: 100000
-    prompt: "Spread the towel flat, fold it in half twice, then put the folded towel into the brown box."
+    prompt: "Read the colour card from top to bottom. Fold each selected towel in half once on the table, then put it entirely into the brown box and release it before touching the next towel. The cloth may bend naturally against the box walls. Read exactly 2 colour bars. Work only on the white towel. If the selected towel starts crumpled, spread it flat before the single fold."
     stage_success_min_steps: 0
     stage_timeout_steps: 14400
   component_sections:
-    instruction_component: {instruction: "Spread the towel flat, fold it in half twice, then put the folded towel into the brown box.", topic: shida_d5c3}
+    instruction_component: {instruction: "Read the colour card from top to bottom. Fold each selected towel in half once on the table, then put it entirely into the brown box and release it before touching the next towel. The cloth may bend naturally against the box walls. Read exactly 2 colour bars. Work only on the white towel. If the selected towel starts crumpled, spread it flat before the single fold.", topic: shida_d5c3}
     termination_component:
       terms:
         mdp.time_out: {time_out: true}

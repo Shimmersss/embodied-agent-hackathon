@@ -1,6 +1,9 @@
 #!/bin/bash
 # usage: run_shida.sh <demo e.g. d3> [extra main.py args]
 DEMO=$1; shift
+case "$DEMO" in
+  d3|d5) export SHIDA_CASE=${SHIDA_CASE:-$DEMO} ;;
+esac
 export OMNI_KIT_ACCEPT_EULA=YES
 export MANAENV_DEPENDENCY_SITE_PACKAGES=/home/chase/LZX/shida/hook
 export SHIDA_STATE_FILE=${SHIDA_STATE_FILE:-/home/chase/LZX/shida/state/world.json}

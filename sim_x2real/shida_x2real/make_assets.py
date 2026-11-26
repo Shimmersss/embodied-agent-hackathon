@@ -1,4 +1,4 @@
-"""Generate USD props for the 石大极客队 D1-D4 scenes (sizes/colours from sim/qx/scene.py).
+"""Generate USD props for the 石大极客队 D1–D5 scenes (sizes/colours from sim/qx/scene.py).
 
 Run with usd-core:  python make_assets.py <out_dir>
 Each file: defaultPrim /World (Xform, RigidBodyAPI + MassAPI), child geometry with
@@ -10,6 +10,9 @@ from pathlib import Path
 
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hook"))
+from shida_cases import BOX_H, BOX_L, BOX_W, BOX_WALL, D5_GRID, D5_SIZE
+
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else "shida_assets_usd")
 OUT.mkdir(parents=True, exist_ok=True)
 
@@ -20,7 +23,8 @@ COL = {
     "cube_green": (0.55, 0.92, 0.10), "cube_blue": (0.35, 0.60, 0.95),
     "plate_blue": (0.35, 0.72, 0.88), "plate_red": (0.92, 0.10, 0.18),
     "plate_yellow": (0.98, 0.84, 0.05), "plate_pink": (0.98, 0.70, 0.72),
-    "box": (0.70, 0.55, 0.38), "table": (0.40, 0.42, 0.43),   # light grey-white cloth of the organiser's first-person video (was green)
+    "box": (0.70, 0.55, 0.38),
+    "table": (0.0284, 0.2918, 0.2384),  # linear RGB from the median #2F9386 in 官方桌面颜色.jpg
     "leg": (0.5, 0.5, 0.5),
     "paper": (0.97, 0.97, 0.95), "core": (0.95, 0.94, 0.92),
     "tape_orange": (0.98, 0.45, 0.05), "cube_orange": (0.98, 0.50, 0.08), "table_dark": (0.17, 0.17, 0.18),
@@ -170,13 +174,13 @@ BAR = {"R": (1, 0, 0), "K": (0, 0, 0), "E": (0.839, 0.627, 0.114), "P": (0.439, 
        "Y": (1, 1, 0), "G": (0, 0.69, 0.314), "B": (0, 0.69, 0.941), "W": (1, 1, 1), "N": (1, 0.6, 0.6)}
 CARD_ORDERS = ["RKEP", "PREK", "KPRE", "RYGB", "BGYR", "YRBG",     # A-board cards (top to bottom)
                "EPRK", "PEK", "PRE", "RKE", "GBRY", "YBG", "BRGY", "RGB",   # B-board-like variants (shida_cases)
-               "WN", "NW"]                                                    # D5 towels: white / pink
+               "RY", "GB", "W", "N", "WN", "NW"]                                                    # D5 towels: white / pink
 for order in CARD_ORDERS:
     CARD["o" + order] = [BAR[c] for c in order]
 # D5 towel cards as the team printed them (photos/毛巾颜色顺序.png, 2026-11-25): the bars fill the whole sheet
 # (no margin), top half white with a thin black frame, bottom half pink (or the reverse). 10 x 14.4 cm (the photo's
 # 427 : 616 aspect; the printed size is assumed). Origin at centre, +x = far edge = top of the card.
-D5_CARDS = {"oWN", "oNW"}
+D5_CARDS = {"oW", "oN", "oWN", "oNW"}
 # Bars sit 2 mm above the paper (BAR_Z = centre). At 0.4 mm they vanished at the head pitch 0.24 viewing angle
 # (the renderer's depth precision; the D5 card showed as plain white paper); 2 mm is invisible in the image.
 BAR_T, BAR_Z = 0.001, 0.0025
@@ -184,15 +188,17 @@ CARD_X, CARD_Y, FRAME = 0.10, 0.144, 0.002
 for kind in D5_CARDS:
     p = Prop(f"card_{kind}", 0.01, kinematic=True)
     p.box((CARD_X, CARD_Y, 0.001), (0, 0, 0.0005), BAR["W"])
-    for i, c in enumerate(kind[1:]):                 # i = 0: top (far) half
-        x = (0.5 - i) * CARD_X / 2
+    bar_count = len(kind) - 1
+    bar_x = CARD_X / bar_count
+    for i, c in enumerate(kind[1:]):
+        x = (bar_count / 2 - i - 0.5) * bar_x
         if c == "N":
-            p.box((CARD_X / 2, CARD_Y, BAR_T), (x, 0, BAR_Z), BAR["N"], collide=False)
+            p.box((bar_x, CARD_Y, BAR_T), (x, 0, BAR_Z), BAR["N"], collide=False)
         else:                                        # white half: black frame on its four edges
-            for size, pos in (((FRAME, CARD_Y, BAR_T), (x + CARD_X / 4 - FRAME / 2, 0)),
-                              ((FRAME, CARD_Y, BAR_T), (x - CARD_X / 4 + FRAME / 2, 0)),
-                              ((CARD_X / 2, FRAME, BAR_T), (x, CARD_Y / 2 - FRAME / 2)),
-                              ((CARD_X / 2, FRAME, BAR_T), (x, -CARD_Y / 2 + FRAME / 2))):
+            for size, pos in (((FRAME, CARD_Y, BAR_T), (x + bar_x / 2 - FRAME / 2, 0)),
+                              ((FRAME, CARD_Y, BAR_T), (x - bar_x / 2 + FRAME / 2, 0)),
+                              ((bar_x, FRAME, BAR_T), (x, CARD_Y / 2 - FRAME / 2)),
+                              ((bar_x, FRAME, BAR_T), (x, -CARD_Y / 2 + FRAME / 2))):
                 p.box(size, (pos[0], pos[1], BAR_Z + 0.0002), BAR["K"], collide=False)
     p.save()
 for kind, cols in CARD.items():
@@ -219,7 +225,7 @@ for name in ("tape_red", "tape_black", "tape_dirty_yellow", "tape_purple", "tape
     p.save()
 
 # ---------------------------------------------------------------- storage box 25x18x7.5 cm (kinematic), origin at bottom centre
-L, W, H, t = 0.25, 0.18, 0.075, 0.004
+L, W, H, t = BOX_L, BOX_W, BOX_H, BOX_WALL
 # dynamic: a kinematic box shoved the free robot base. 2.0 -> 0.3 kg (2026-11-25): the base is now held in place
 # (shida_case_runtime.hold_base), and a real corrugated box weighs ~0.2-0.3 kg, so an arm brushing its wall moves it.
 p = Prop("storage_box", 0.3, kinematic=False, friction=0.8)
@@ -228,6 +234,32 @@ p.box((t, W, H), (L / 2 - t / 2, 0, H / 2), COL["box"], rough=0.9)
 p.box((t, W, H), (-L / 2 + t / 2, 0, H / 2), COL["box"], rough=0.9)
 p.box((L, t, H), (0, W / 2 - t / 2, H / 2), COL["box"], rough=0.9)
 p.box((L, t, H), (0, -W / 2 + t / 2, H / 2), COL["box"], rough=0.9)
+p.save()
+
+# ---------------------------------------------------------------- D5C6 crumpled white plastic bag
+# A faceted shell over a small movable collider. The bag is a visual distractor and is supposed to stay put.
+p = Prop("plastic_bag", 0.012, friction=0.58)
+p.box((0.095, 0.081, 0.031), (0, 0, -0.006), visible=False)
+rim = [(-.060, -.014, -.013), (-.039, -.046, -.014), (-.008, -.038, -.008),
+       (.021, -.052, -.012), (.058, -.027, -.016), (.047, .005, -.005),
+       (.060, .035, -.013), (.018, .043, -.018), (-.014, .035, -.008),
+       (-.040, .049, -.012), (-.057, .024, -.016), (-.044, .004, -.008)]
+ridge = [(x * .55 + .005, y * .65, z + rise)
+         for (x, y, z), rise in zip(rim, (.041, .027, .036, .026, .042, .039, .034, .022, .038, .029, .040, .035))]
+n = len(rim)
+points = rim + ridge + [(.010, -.005, .012)]
+faces = []
+for i in range(n):
+    j = (i + 1) % n
+    faces += [(i, j, n + i), (n + i, j, n + j), (2 * n, n + i, n + j)]
+mesh = UsdGeom.Mesh.Define(p.stage, "/World/folded_bag")
+mesh.CreatePointsAttr(points)
+mesh.CreateFaceVertexIndicesAttr([v for face in faces for v in face])
+mesh.CreateFaceVertexCountsAttr([3] * len(faces))
+mesh.CreateExtentAttr([(-.060, -.052, -.018), (.060, .049, .029)])
+mesh.CreateSubdivisionSchemeAttr("none")
+mesh.CreateDoubleSidedAttr(True)
+p._finish(mesh.GetPrim(), (0.93, 0.94, 0.95), collide=False, rough=0.28)
 p.save()
 
 # ---------------------------------------------------------------- D2 items
@@ -283,29 +315,28 @@ NX, NY = int(round(TOWEL_X / TOWEL_D)) + 1, int(round(TOWEL_Y / TOWEL_D)) + 1
 WHITE_TOWEL, PINK_TOWEL = (0.82, 0.80, 0.72), (0.86, 0.52, 0.42)
 
 
-def towel(name, fold=0.0, color=WHITE_TOWEL):
-    """fold > 0: the near-left corner (-x, +y) is folded back over the towel along a 45-degree line,
-    `fold` metres from the corner (A-board D4 Case 4).
-    The crumpled start of the two-towel D5 cases is NOT baked in here: the FEM rest shape is the authored mesh, so a
-    folded mesh would spring back to folded. shida_case_runtime lays the flat towel out as a Z-fold at the first step."""
+def towel(name, fold=0.0, color=WHITE_TOWEL, size=(TOWEL_X, TOWEL_Y), grid=(NX, NY)):
+    """Author a flat textile mesh or the historical D4 folded corner."""
+    length_x, length_y = size
+    nx, ny = grid
     st = Usd.Stage.CreateNew(str(OUT / f"{name}.usd"))
     UsdGeom.SetStageMetersPerUnit(st, 1.0)
     UsdGeom.SetStageUpAxis(st, UsdGeom.Tokens.z)
     root = UsdGeom.Xform.Define(st, "/World")
     st.SetDefaultPrim(root.GetPrim())
     pts = []
-    for j in range(NY):
-        for i in range(NX):
-            x, y, z = -TOWEL_X / 2 + i * TOWEL_X / (NX - 1), -TOWEL_Y / 2 + j * TOWEL_Y / (NY - 1), 0.0
-            u, v = x + TOWEL_X / 2, TOWEL_Y / 2 - y          # distances from the near-left corner
+    for j in range(ny):
+        for i in range(nx):
+            x, y, z = -length_x / 2 + i * length_x / (nx - 1), -length_y / 2 + j * length_y / (ny - 1), 0.0
+            u, v = x + length_x / 2, length_y / 2 - y          # distances from the near-left corner
             if fold and u + v < fold:                         # reflect across u + v = fold, lay on top
                 u, v = fold - v, fold - u
-                x, y, z = u - TOWEL_X / 2, TOWEL_Y / 2 - v, 0.006
+                x, y, z = u - length_x / 2, length_y / 2 - v, 0.006
             pts.append(Gf.Vec3f(x, y, z))
     tris = []
-    for j in range(NY - 1):
-        for i in range(NX - 1):
-            a, b, c, d = j * NX + i, j * NX + i + 1, (j + 1) * NX + i + 1, (j + 1) * NX + i
+    for j in range(ny - 1):
+        for i in range(nx - 1):
+            a, b, c, d = j * nx + i, j * nx + i + 1, (j + 1) * nx + i + 1, (j + 1) * nx + i
             tris += ([a, b, c, a, c, d] if (i + j) % 2 == 0 else [a, b, d, b, c, d])
     m = UsdGeom.Mesh.Define(st, "/World/towel")
     m.CreatePointsAttr(pts)
@@ -313,7 +344,7 @@ def towel(name, fold=0.0, color=WHITE_TOWEL):
     m.CreateFaceVertexCountsAttr([3] * (len(tris) // 3))
     m.CreateSubdivisionSchemeAttr("none")
     m.CreateDoubleSidedAttr(True)
-    m.CreateExtentAttr([(-TOWEL_X / 2, -TOWEL_Y / 2, 0), (TOWEL_X / 2, TOWEL_Y / 2, 0.006)])
+    m.CreateExtentAttr([(-length_x / 2, -length_y / 2, 0), (length_x / 2, length_y / 2, 0.006)])
     m.CreateDisplayColorAttr([Gf.Vec3f(*color)])
     mat = UsdShade.Material.Define(st, "/World/Looks/towel_cloth")
     sh = UsdShade.Shader.Define(st, "/World/Looks/towel_cloth/Shader")
@@ -324,9 +355,11 @@ def towel(name, fold=0.0, color=WHITE_TOWEL):
     UsdShade.MaterialBindingAPI.Apply(m.GetPrim())
     UsdShade.MaterialBindingAPI(m.GetPrim()).Bind(mat)
     st.GetRootLayer().Save()
-    print("wrote", OUT / f"{name}.usd", f"grid {NX}x{NY}, {len(tris) // 3} triangles")
+    print("wrote", OUT / f"{name}.usd", f"grid {nx}x{ny}, {len(tris) // 3} triangles")
 
 
 towel("towel")
 towel("towel_folded", fold=0.12)
-towel("towel_pink", color=PINK_TOWEL)                               # D5 two-towel cases
+towel("towel_pink", color=PINK_TOWEL)
+towel("towel_d5_white", size=D5_SIZE, grid=D5_GRID)
+towel("towel_d5_pink", color=PINK_TOWEL, size=D5_SIZE, grid=D5_GRID)

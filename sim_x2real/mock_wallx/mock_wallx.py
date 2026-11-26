@@ -139,7 +139,7 @@ def home_targets():
 
 
 def pick(world, arm, obj, grasp_dz=0.006, yaw=None, period=math.pi / 2, open_w=0.55, lift_h=0.08, approach=0.08,
-         tcp_offset=None, retries=2, min_rise=0.02):
+         tcp_offset=None, retries=2, min_rise=0.02, open_after_approach=False):
     """Top-down pick with a lift check; returns True when the object rose >= min_rise."""
     other = "right" if arm == "left" else "left"
     for attempt in range(retries + 1):
@@ -150,7 +150,11 @@ def pick(world, arm, obj, grasp_dz=0.006, yaw=None, period=math.pi / 2, open_w=0
         Rg = topdown(y)
         g = p + np.array([0, 0, grasp_dz]) + (np.zeros(3) if tcp_offset is None else np.asarray(tcp_offset))
         tag = f" (retry {attempt})" if attempt else ""
-        yield Step(f"{arm}: above {obj}{tag}", {arm: (up(g, approach), Rg, open_w), other: "home"}, tol=0.02)
+        above = up(g, approach)
+        approach_grip = 0.0 if open_after_approach else open_w
+        yield Step(f"{arm}: above {obj}{tag}", {arm: (above, Rg, approach_grip), other: "home"}, tol=0.02)
+        if open_after_approach:
+            yield Step(f"{arm}: open above {obj}{tag}", {arm: (above, Rg, open_w), other: "home"}, tol=0.02, dwell=1)
         yield Step(f"{arm}: descend to {obj}{tag}", {arm: (g, Rg, open_w), other: "home"}, tol=0.008, dwell=1, vmax=0.15)
         yield Step(f"{arm}: close on {obj}{tag}", {arm: (g, Rg, 0.0), other: "home"}, tol=0.02, dwell=2)
         yield Step(f"{arm}: lift {obj}{tag}", {arm: (up(g, lift_h), Rg, 0.0), other: "home"}, tol=0.02, vmax=0.12)
@@ -164,7 +168,7 @@ def pick(world, arm, obj, grasp_dz=0.006, yaw=None, period=math.pi / 2, open_w=0
 
 
 def place(world, arm, tcp_goal, yaw, label, approach=0.06, release_open=0.45, lower=True, stage_out=False, slide_back=0.0,
-          retreat_vmax=None):
+          retreat_vmax=None, close_above_box=False):
     Rg = topdown(yaw)
     g = np.asarray(tcp_goal)
     other = "right" if arm == "left" else "left"
@@ -182,6 +186,11 @@ def place(world, arm, tcp_goal, yaw, label, approach=0.06, release_open=0.45, lo
                        vmax=retreat_vmax, dwell=1)
         yield Step(f"{arm}: retreat from {label}", {arm: (up(g, approach), Rg, release_open), other: "home"}, tol=0.02,
                    **({"vmax": retreat_vmax} if retreat_vmax else {}))
+    if close_above_box:
+        # Turning toward home with open fingers swept the rim even after the roll was safely in the box.
+        clear = up(g, approach + 0.025)
+        yield Step(f"{arm}: clear the box rim", {arm: (clear, Rg, release_open), other: "home"}, tol=0.02)
+        yield Step(f"{arm}: close above the box", {arm: (clear, Rg, 0.0), other: "home"}, tol=0.02, dwell=1)
     if stage_out:   # rotate back towards home only from an outer staging point, away from tall objects just placed
         sy = 0.30 if arm == "left" else -0.30
         yield Step(f"{arm}: stage out after {label}", {arm: ([0.38, sy, 0.86], Rg, HOME_GRIP), other: "home"}, tol=0.02)
@@ -224,7 +233,9 @@ def case_plan():
             keep |= set(args[1])
     if stack and len(stack) >= len(order):              # d3c5 lists layers 3-4 only next to the full stack_order
         order = [stack[k] for k in sorted(stack)]
-    plan = {"order": [o for o in order if o not in keep], "keep": sorted(keep), "plates": plates}
+    order = c.get("cube_order") or c.get("towel_order") or order
+    plan = {"order": [o for o in order if o not in keep], "keep": sorted(keep), "plates": plates,
+            "disturb": (c.get("disturb") or {}).get("kind")}
     log(event="case_plan", case=cid, **plan)
     return plan
 
@@ -232,27 +243,40 @@ def case_plan():
 def script_d3(world):
     plan = case_plan()
     order = plan["order"] if plan and plan["order"] else ["cube_red", "cube_yellow", "cube_green", "cube_blue"]
-    plate_p, _ = world.obj("plate_pink")
-    support = None
-    for k, cube in enumerate(order):
+
+    def put_cube(index):
+        cube = order[index]
+        below = order[index - 1] if index % 2 else None
         w = yield_world()
-        p, Rc = w.obj(cube)
-        arm = "left" if p[1] > 0 else "right"
-        ok = yield from pick(w, arm, cube, open_w=1.0)   # D3: full opening, as in the validated run (no tall neighbours)
-        if not ok:
+        p, _ = w.obj(cube)
+        arm = side(p)
+        if not (yield from pick(w, arm, cube, open_w=1.0)):
             log(event="give_up", obj=cube)
-            continue
+            return False
         w = yield_world()
-        if support is None:
-            xy, yaw = plate_p[:2], 0.0
-            z = plate_p[2] + 0.003 + 0.0125
+        if below is None:
+            p, _ = w.obj("plate_pink")
+            slots = (0.0,) if len(order) <= 2 else (0.037, -0.037) if len(order) <= 4 else (0.05, 0.0, -0.05)
+            p = p + [0, slots[index // 2], 0.003 + 0.0125]
+            yaw = 0.0
         else:
-            sp, sR = w.obj(support)
-            xy, yaw = sp[:2], wrap(yaw_of(sR.as_quat()), math.pi / 2)
-            z = sp[2] + 0.025
-        yield from place(w, arm, [xy[0], xy[1], z + 0.006 + 0.006], yaw, f"layer {k + 1}", release_open=0.6)
-        support = cube
-    yield Step("both arms home", home_targets(), tol=0.02, dwell=2)
+            p, rotation = w.obj(below)
+            p = p + [0, 0, 0.025]
+            yaw = wrap(yaw_of(rotation.as_quat()), math.pi / 2)
+        yield from place(w, arm, p + [0, 0, 0.012], yaw, f"pair {index // 2 + 1} layer {index % 2 + 1}",
+                         release_open=0.6)
+        return True
+
+    for k in range(len(order)):
+        if not (yield from put_cube(k)):
+            break
+        if k % 2:
+            yield Step("observe stable pair", home_targets(), tol=0.03, dwell=4)
+        if k == 1 and plan and plan.get("disturb") == "unstack_pair_top":
+            w = yield_world()
+            if w.obj(order[1])[0][2] - w.obj(order[0])[0][2] < 0.016 and not (yield from put_cube(k)):
+                break
+    yield Step("both arms home", home_targets(), tol=0.02, dwell=4)
 
 
 def side(p):
@@ -445,6 +469,7 @@ def script_reach(world):
 # that has finished. It never reports success: the agent must judge from the images.
 # SHIDA_FAIL_RATE injects failures (grasp too high = miss; slip = drop during carry) to test the agent's recovery.
 ATOMIC = os.environ.get("SHIDA_MOCK_MODE") == "atomic"
+ORACLE = bool(os.environ.get("AGENT_ORACLE"))
 FAIL_RATE = float(os.environ.get("SHIDA_FAIL_RATE", "0"))
 RNG = np.random.default_rng(int(os.environ.get("SHIDA_FAIL_SEED", "0")))
 TYPES = [("tape", ("tape", "roll")), ("cube", ("cube", "block")), ("card_box", ("card box", "card-box", "playing-card", "playing card")),
@@ -498,6 +523,14 @@ def parse_instruction(w, inst):
     arm = "left" if "left arm" in s else ("right" if "right arm" in s else None)
     if "return" in s and "home" in s:
         return {"kind": "home"}
+    if "towel" in s and "hand towel" not in s:
+        key = "towel2" if "pink towel" in s else "towel"
+        cloth = w.d.get("deformables", {}).get(key, {}).get("nodes") or []
+        if len(cloth) == 351 or (len(cloth) == 336 and os.environ.get("SHIDA_CASE", "").startswith("d5")):
+            if "folded" in s and "box" in s:
+                return {"kind": "boxed_cloth", "key": key}
+            if s.strip().startswith("fold"):
+                return {"kind": "fold_cloth", "key": key}
     if "towel" in s and "hand towel" not in s and any(k in s for k in ("fold", "pull", "lift", "flip", "move")):
         return {"kind": "towel"}
     m = re.search(r"stand (?:the )?(.+?) upright (?:on|onto) (?:the )?(.+?)(?: with| using|\.|$)", s)
@@ -506,7 +539,7 @@ def parse_instruction(w, inst):
     m = re.search(r"pick up (?:the )?(.+?)(?: with| using| from|\.|$)", s)
     if m:
         return {"kind": "pick", "obj": resolve(w, m.group(1)), "arm": arm}
-    m = re.search(r"(?:place|put) (?:the )?(.+?)(?: down)? (into|onto|on top of|on|in|at) (?:the )?(.+?)(?: with| using|\.|$)", s)
+    m = re.search(r"(?:place|put|stack) (?:the )?(.+?)(?: down)? (into|onto|on top of|on|in|at) (?:the )?(.+?)(?: with| using|\.|$)", s)
     if m:
         obj, dest = resolve(w, m.group(1)), m.group(3)
         if "hand-over" in dest or "handover" in dest or "hand over" in dest:
@@ -516,7 +549,8 @@ def parse_instruction(w, inst):
         elif "box" in dest and "card" not in dest:
             target = ("box", "box")
         elif "plate" in dest:
-            target = ("plate", resolve(w, dest, kind="plate"))
+            region = next((side for side in ("left", "right") if f"{side} side" in dest), None)
+            target = (f"plate_{region}" if region and "pink" in dest else "plate", resolve(w, dest, kind="plate"))
         elif "cube" in dest:
             target = ("cube", resolve(w, dest, kind="cube"))
         else:
@@ -558,7 +592,10 @@ def atomic_pick(w, ctrl, arm, obj):
     args = dict(PICK_ARGS.get(kind_of(obj), {}))
     p, Ro = w.obj(obj)
     if obj.startswith("tape") and not has_towel(w) and "box" in w.d["objects"]:
-        args["yaw"] = box_pose(w)[1]                  # D1: fingers across the box's short side (see script_d1)
+        box, args["yaw"] = box_pose(w)                 # D1: fingers across the box's short side (see script_d1)
+        if ORACLE and side(box) == arm and np.linalg.norm(p[:2] - HANDOVER) < 0.09:
+            # The receiving arm turns out of its home pose over the box. Open only above the roll.
+            args.update(open_after_approach=True, open_w=0.48, approach=0.11)
     if obj == "bottle" and bottle_axis(w)[2] < 0.5:   # lying bottle: grasp its middle across the body
         a = bottle_axis(w)
         args = dict(grasp_dz=0.0, yaw=math.atan2(a[1], a[0]), open_w=0.55, lift_h=0.09, approach=0.12,  # high: a low sideways approach knocked the bottle off
@@ -582,8 +619,8 @@ def atomic_pick(w, ctrl, arm, obj):
     if _inject("miss"):
         args["grasp_dz"] = args.get("grasp_dz", 0.006) + 0.045
         log(event="inject", kind="miss", obj=obj, arm=arm)
-    ok = yield from pick(w, arm, obj, retries=0, **args)
-    ctrl.held[arm] = obj
+    ok = yield from pick(w, arm, obj, retries=1 if ORACLE else 0, **args)
+    ctrl.held[arm] = obj if ok or not ORACLE else None
     ctrl.grasp_yaw[arm] = args.get("yaw")
     log(event="atomic_pick_end", obj=obj, arm=arm, privileged_ok=ok)
 
@@ -644,7 +681,8 @@ def atomic_place(w, ctrl, arm, obj, target):
             layer = ctrl.box_count // 2
             x, y = to_w(lx, 0.0)
             centre_z = TABLE_Z + 0.0045 + 0.01 + 0.02 * layer + (0.0025 if obj == "tape_purple" else 0.0)
-            goal, yaw, kw = [x, y, centre_z + 0.012], by, dict(approach=0.08, release_open=0.6)
+            goal, yaw, kw = [x, y, centre_z + 0.012], by, dict(
+                approach=0.08, release_open=0.48 if ORACLE else 0.6, close_above_box=ORACLE)
         ctrl.box_count += 1
     elif tkind == "table":     # put it down on a free spot of the table on that side
         sgn = 1 if tname == "left" else -1
@@ -669,24 +707,29 @@ def atomic_place(w, ctrl, arm, obj, target):
         # fingers along x (towards/away from the robot): containers stand left/right of the spot and open fingers
         # pointing sideways hit them; rise straight up before leaving (a roll's hole can hook a finger)
         yaw = math.pi / 2
-        kw = dict(release_open=0.7 if kind_of(obj) == "tape" else 0.6, approach=0.10)
-    elif tkind == "plate":
+        release_open = 0.6
+        if kind_of(obj) == "tape":
+            release_open = 0.48 if ORACLE else 0.7
+        kw = dict(release_open=release_open, approach=0.10)
+    elif tkind in ("plate", "plate_left", "plate_right"):
         t = w.obj(tname)[0] + np.array([0, 0, 0.003])
         if obj == "card_box":
             goal, kw = [t[0] + 0.01, t[1] + 0.04, t[2] + 0.019], {}
         elif obj == "bottle":
             goal, kw = [t[0] - 0.03, t[1] - 0.04, t[2] + 0.089], dict(approach=0.03, stage_out=True, slide_back=0.09, release_open=0.6)
         elif obj.startswith("cube"):
-            goal, kw = [t[0], t[1], t[2] + 0.0125 + 0.012], dict(release_open=0.6)
+            lateral = {"plate_left": 0.037, "plate_right": -0.037}.get(tkind, 0)
+            goal, kw = [t[0], t[1] + lateral, t[2] + 0.0125 + 0.012], dict(release_open=0.6)
         else:
             half = HALF_H.get(obj, 0.012)
             goal = [t[0], t[1], t[2] + half + 0.01]
     elif tkind == "cube":
         sp, sR = w.obj(tname)
-        # release ~6 mm above contact (short drop), open wide and leave slowly: at tower height the arm is at its reach
-        # limit and fingers that straddle the cube below dragged the tower over on the way out
-        goal, yaw, kw = ([sp[0], sp[1], sp[2] + 0.025 + 0.012 + 0.006], wrap(yaw_of(sR.as_quat()), math.pi / 2),
-                         dict(release_open=0.85, retreat_vmax=0.04))
+        # G fingertips rise and spread as they open. On higher layers, opening fully can pull the supporting cube away.
+        release_z = 0.012 if ORACLE else 0.006
+        goal = [sp[0], sp[1], sp[2] + 0.025 + 0.012 + release_z]
+        yaw = wrap(yaw_of(sR.as_quat()), math.pi / 2)
+        kw = dict(release_open=0.35, approach=0.035, retreat_vmax=0.04) if ORACLE else dict(release_open=0.85, retreat_vmax=0.04)
     else:
         log(event="atomic_bad_target", obj=obj, target=target)
         return
@@ -756,12 +799,20 @@ def make_atomic_script(ctrl, inst):
             yield Step("both arms home", home_targets(), tol=0.02, dwell=2)
         elif a["kind"] == "towel":
             yield from atomic_towel(w, ctrl)
+        elif a["kind"] == "fold_cloth":
+            yield from towel_fold(w, a["key"], "x", "single fold")
+        elif a["kind"] == "boxed_cloth":
+            yield from towel_to_box(w, a["key"], "folded towel into box")
         elif a["kind"] == "pick" and a["obj"]:
             arm = a["arm"] or side(w.obj(a["obj"])[0])
             yield from atomic_pick(w, ctrl, arm, a["obj"])
         elif a["kind"] == "place" and a["obj"] and a["target"][1]:
-            arm = a["arm"] or next((k for k, v in ctrl.held.items() if v == a["obj"]), None) or side(w.obj(a["obj"])[0])
-            yield from atomic_place(w, ctrl, arm, a["obj"], a["target"])
+            holding_arm = next((k for k, v in ctrl.held.items() if v == a["obj"]), None)
+            arm = a["arm"] or holding_arm or side(w.obj(a["obj"])[0])
+            if ORACLE and ctrl.held.get(arm) != a["obj"]:
+                log(event="atomic_place_skipped", obj=a["obj"], arm=arm, reason="failed grasp")
+            else:
+                yield from atomic_place(w, ctrl, arm, a["obj"], a["target"])
         else:
             log(event="atomic_unparsed", instruction=inst, parsed=a)
         # finished (or not understood): hold the last commanded pose, as a policy with nothing left to do
@@ -840,17 +891,28 @@ def towel_to_box(w, key, label):
 
 
 def script_d5(world):
-    """Single flat towel (d5c1 / d5c2): fold over x, fold over y, (box). Two crumpled towels: not yet scripted."""
-    yield Step("let towel settle", home_targets(), tol=0.05, dwell=3)
-    inst = os.environ.get("SHIDA_D5_INSTR", "box")
-    for key in ("towel",):
-        yield from towel_fold(yield_world(), key, "x", f"{key} fold 1")
-        yield Step("both arms home", home_targets(), tol=0.03, dwell=2)
-        yield from towel_fold(yield_world(), key, "y", f"{key} fold 2")
-        yield Step("both arms home", home_targets(), tol=0.03, dwell=2)
-        if "box" in inst:
-            yield from towel_to_box(yield_world(), key, f"{key} into box")
-    yield Step("both arms home", home_targets(), tol=0.02, dwell=2)
+    """Scripted diagnostic of the updated fold-and-store sequence."""
+    plan = case_plan()
+    keys = plan["order"] if plan else list(world.d.get("deformables", {}))
+    if not keys:
+        return
+    yield Step("let towels settle", home_targets(), tol=0.05, dwell=3)
+    for key in keys:
+        yield from towel_fold(yield_world(), key, "x", f"{key} single fold")
+        yield Step("clear the folded cloth", home_targets(), tol=0.03, dwell=3)
+        if plan and plan.get("disturb") == "open_towel_fold":
+            import shida_score
+            if not any(shida_score.d5_fold_axes(towel_nodes_k(yield_world(), key))):
+                yield from towel_fold(yield_world(), key, "x", f"{key} restore the fold")
+        yield from towel_to_box(yield_world(), key, f"{key} into box")
+        yield Step("both arms clear of the box", home_targets(), tol=0.03, dwell=2)
+        w = yield_world()
+        bp, rotation = w.obj("box")
+        coords = rotation.inv().apply(towel_nodes_k(w, key) - bp)
+        if not len(coords) or not ((np.abs(coords[:, :2]) <= (0.125, 0.09)).all()
+                                    and (coords[:, 2] >= -0.004).all() and (coords[:, 2] <= 0.08).all()):
+            log(event="d5_storage_unconfirmed", key=key)
+            return
 
 
 SCRIPTS = {"d1": script_d1, "d2": script_d2, "d3": script_d3, "d4": script_d4, "d5": script_d5,

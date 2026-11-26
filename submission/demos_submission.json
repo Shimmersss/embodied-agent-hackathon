@@ -416,11 +416,11 @@
     {
       "demo_id": "D3",
       "difficulty_level": "中等 / Intermediate",
-      "name_zh": "按色序堆叠小方块",
-      "name_en": "Color-Sequenced Cube Stacking",
+      "name_zh": "按色序两两堆叠小方块",
+      "name_en": "Color-Sequenced Two-Cube Stacking",
       "task_description": {
-        "zh": "桌面中间放置一个粉色盘子，桌面上另放置红、黄、绿、蓝四个不同颜色的小方块和一张颜色顺序提示纸，纸上自上而下排列不同颜色条。机器人识别提示纸上颜色条自上而下的顺序，以此确定小方块的堆叠顺序：第一个小方块抓起后放在盘子中，之后的每个小方块抓起后堆叠在上一个小方块上面。",
-        "en": "A pink plate is placed at the center of the table, together with four small cubes of different colors (red, yellow, green, blue) and a color-sequence card showing color bars from top to bottom. The robot reads the top-to-bottom order of the color bars to determine the stacking order: the first cube is picked up and placed on the plate, and each following cube is picked up and stacked on top of the previous one."
+        "zh": "桌面上放置一个粉色盘子、红黄绿蓝四个小方块和一张颜色顺序提示纸。机器人从上到下读取色条，按顺序将方块两两成组，在粉盘内从机器人视角由左到右摆放。每组先放底块，再将第二块叠在底块上。当前堆达到两个方块后，在下一位置另起一堆。末组若只剩一个方块，将其放在下一堆位置。以红、黄、绿、蓝为例，第一堆红底黄顶，第二堆绿底蓝顶。",
+        "en": "The table holds a pink plate, four colored cubes (red, yellow, green and blue), and a color-sequence card. Read the bars from top to bottom and group consecutive cubes in pairs. Build the stacks on the pink plate from left to right as seen by the robot. Place the first cube of each pair as the base and stack the second cube on top. After a stack reaches two cubes, start a new stack at the next position. Place any single remaining cube at the next stack position. For red, yellow, green and blue, the first stack is red under yellow and the second is green under blue."
       },
       "props": [
         {
@@ -488,16 +488,16 @@
         "zh": [
           "机械臂移动至观察位，识别提示纸上颜色条自上而下的顺序，以及各小方块与粉色盘子的位置。",
           "按顺序确定当前目标颜色，由距离较近的一侧机械臂对准并抓取该颜色的小方块。",
-          "第一个小方块：将其放入粉色盘子中。",
-          "之后的每个小方块：持方块移动至上一个小方块正上方，对准中心后缓慢下降，检测到接触后松开夹爪，完成堆叠。",
-          "重复步骤 2–4，直至提示纸上的颜色全部完成，相机复检堆叠顺序，机械臂复位。"
+          "本组第一块放在粉盘内下一位置作为底块。",
+          "本组第二块对准底块中心，缓慢下降，接触后松爪并抬臂。",
+          "每堆达到两块后另起一堆。完成色序后，检查盘内各堆的左右顺序、上下颜色，以及松手后是否保持稳定 3 秒。"
         ],
         "en": [
           "Move to the observation pose; read the top-to-bottom order of the color bars and locate the cubes and the pink plate.",
           "Take the next color in the order; the nearer arm aligns with and grasps the cube of that color.",
-          "First cube: place it in the pink plate.",
-          "Each following cube: carry it above the previous cube, align the centers, lower slowly and release on detecting contact to stack it.",
-          "Repeat steps 2–4 until every color on the card is done; verify the stacking order with the camera and return to the home position."
+          "Place the first cube of each pair at the next position in the pink plate.",
+          "Align the second cube over its base, lower slowly, release on contact and withdraw.",
+          "Start a new stack after two cubes. Check the left-to-right order, the bottom and top colors, and stability for three seconds after release."
         ]
       },
       "atomic_actions": [
@@ -542,11 +542,11 @@
           "action_id": "P2",
           "action_name": "Place_Coarse",
           "arm": "同上 / same",
-          "description": "第一个小方块：放入粉色盘子中",
+          "description": "新一组的首块放在粉盘内下一落点，另起一堆",
           "physical_medium": "方块置于盘子内",
           "precision_correction": {
-            "tolerance": "方块整体位于盘子内（容差 > 2 cm）",
-            "correction": "相机复检位置"
+            "tolerance": "方块整体位于盘内，各堆从机器人视角由左到右排列",
+            "correction": "相机复检新底块位置"
           }
         },
         {
@@ -554,11 +554,11 @@
           "action_id": "M3",
           "action_name": "Align_Coarse",
           "arm": "近侧臂 / nearer arm",
-          "description": "之后的小方块：持方块移动至上一个小方块正上方，使两者中心对齐",
-          "physical_medium": "开阔空间（方块塔上方）",
+          "description": "本组第二块移到该组底块正上方，使两者中心对齐",
+          "physical_medium": "开阔空间（方块堆上方）",
           "precision_correction": {
             "tolerance": "与下层方块中心偏差 ≤ 5 mm，棱边方向偏差 ≤ 10°",
-            "correction": "以相机检测的塔顶方块中心与朝向为目标修正"
+            "correction": "以相机检测的底块中心与朝向为目标修正"
           }
         },
         {
@@ -578,15 +578,15 @@
           "action_id": "P3",
           "action_name": "Place_Stack",
           "arm": "同上 / same",
-          "description": "张开夹爪，将方块平稳堆叠在上一个小方块上面后抬臂退出",
+          "description": "松爪，将第二块叠在本组底块上，抬臂退出",
           "physical_medium": "刚体垂直堆叠",
           "precision_correction": {
-            "tolerance": "叠放后与下层中心偏差 ≤ 5 mm，塔体不倾倒",
-            "correction": "相机复检，偏移过大则重新抓起堆叠"
+            "tolerance": "每堆最多两块，松手后稳定 3 秒",
+            "correction": "相机复检颜色顺序与稳定性，偏移过大时重新堆叠"
           }
         }
       ],
-      "loop": "第一个小方块执行步骤 2–4；之后每个小方块执行步骤 2、3、5–7",
+      "loop": "每组底块执行原子动作 2–4；每组顶块执行 2、3、5–7",
       "distinct_action_ids": [
         "M1",
         "M3",
@@ -597,17 +597,17 @@
       ],
       "generalization": {
         "position": "小方块在作业区内随机摆放，朝向随机；盘子与提示纸位置可调整",
-        "human_disturbance": "执行中人为挪动下一个目标小方块；从塔顶取下已堆叠的小方块；轻推盘子使塔体位置偏移",
+        "human_disturbance": "第一堆完成且夹爪离开后，裁判可取下其顶块。机器人恢复第一堆，再按色序继续摆放。",
         "visual_background": "更换桌面背景颜色与光照"
       },
-      "workspace_and_safety": "全部操作在标准操作台作业空间内完成；方块为轻质泡沫块，塔高约 10 cm，倒塌无安全风险；无液体",
+      "workspace_and_safety": "全部操作在标准操作台作业空间内完成；方块为轻质泡沫块，每堆最高约 5 cm。",
       "video": {
-        "type": "仿真执行视频（头部相机第一视角） / Simulation execution video (head camera, first-person view)",
+        "type": "MuJoCo 脚本场景演示（头部相机第一视角） / Scripted MuJoCo scene demonstration (head camera)",
         "file": "videos/D3_cube_stacking.mp4",
         "run_log": "videos/D3_cube_stacking.json",
         "description": {
-          "zh": "仿真中机器人按提示纸色条顺序（红、黄、绿、蓝）将 4 个小方块逐层堆叠在粉色盘子上，相邻两层中心偏差均不超过 2 mm，成功判定通过。",
-          "en": "In simulation, the robot stacks the four cubes on the pink plate in the card order (red, yellow, green, blue); the centre offset between adjacent layers is within 2 mm; the success check passes."
+          "zh": "MuJoCo 脚本场景演示中，机器人按红、黄、绿、蓝的色序在粉盘内完成两堆。左堆红底黄顶，右堆绿底蓝顶，松手后均保持稳定 3 秒。",
+          "en": "In the scripted MuJoCo demonstration, the robot reads red, yellow, green and blue and builds two stacks on the pink plate. Red supports yellow on the left and green supports blue on the right. Both stay stable for three seconds after release."
         }
       }
     },
@@ -666,7 +666,7 @@
           "name_zh": "纯色毛巾（白色）",
           "name_en": "Solid-color towel (white)",
           "qty": 1,
-          "size": "长 72 cm，宽 34 cm",
+          "size": "400 × 300 mm",
           "material": "纯棉",
           "color": "白色",
           "photo": "photos/towel_white.jpg"
@@ -865,11 +865,11 @@
     {
       "demo_id": "D5",
       "difficulty_level": "困难 / Challenging",
-      "name_zh": "按色序折叠毛巾并收纳",
-      "name_en": "Color-Sequenced Towel Folding and Storage",
+      "name_zh": "按色序对折毛巾一次并入盒",
+      "name_en": "Color-Sequenced Single-Fold Towel Storage",
       "task_description": {
-        "zh": "桌面上放置两条不同颜色的毛巾，初始均为揉皱状态，旁边放置一个棕色收纳盒和一张颜色顺序提示纸，纸上自上而下排列不同颜色条。机器人识别提示纸上颜色条自上而下的顺序，以此确定两条毛巾的操作顺序。对每一条毛巾，机器人首先将其展开铺平，然后对折两次，最后将折好的毛巾拿起放入收纳盒中。",
-        "en": "Two towels of different colors lie crumpled on the table, next to a brown storage box and a color-sequence card showing color bars from top to bottom. The robot reads the top-to-bottom order of the color bars to determine the order in which the two towels are handled. For each towel, the robot first spreads it out flat, then folds it in half twice, and finally picks up the folded towel and places it into the storage box."
+        "zh": "桌面上平铺白色和粉色两条毛巾，旁边放置棕色收纳盒及颜色顺序提示纸。机器人从上到下读取色条，按色序逐条处理毛巾。每条毛巾对折一次，放进现有收纳盒并松爪，再处理下一种颜色。松爪后整条毛巾留在盒内，允许布料随盒壁自然弯曲。",
+        "en": "A white and a pink towel start flat on the table next to a brown storage box and a color-sequence card. Read the card from top to bottom and handle the towels one at a time in that order. Fold each towel in half once, place it in the existing box and release it before handling the next color. The entire towel stays inside after release and may bend naturally against the box walls."
       },
       "props": [
         {
@@ -877,7 +877,7 @@
           "name_zh": "纯色毛巾（白色）",
           "name_en": "Solid-color towel (white)",
           "qty": 1,
-          "size": "长 72 cm，宽 34 cm",
+          "size": "400 × 300 mm",
           "material": "纯棉",
           "color": "白色",
           "photo": "photos/towel_white.jpg"
@@ -887,7 +887,7 @@
           "name_zh": "纯色毛巾（粉色）",
           "name_en": "Solid-color towel (pink)",
           "qty": 1,
-          "size": "长 72 cm，宽 34 cm",
+          "size": "400 × 300 mm",
           "material": "纯棉",
           "color": "粉色",
           "photo": "photos/towel_pink.jpg"
@@ -915,22 +915,16 @@
       ],
       "execution_steps": {
         "zh": [
-          "机械臂移动至观察位，识别提示纸上颜色条自上而下的顺序，以及两条毛巾与收纳盒的位置。",
-          "按顺序确定当前毛巾，从其轮廓中选出两个角，双臂分别对准并下探夹住。",
-          "双臂将毛巾提起并向两侧拉开，使其悬垂展开，再边下降边向机器人方向平移，将毛巾平铺在桌面上。",
-          "第一次对折：双臂提起近侧两角，向远侧移动并放在远侧两角上，松开夹爪。",
-          "第二次对折：双臂夹住对折后毛巾左侧边的前、后两角，向右翻折覆盖至右侧边上，形成四折。",
-          "双臂夹住折好的毛巾两侧将其提起，越过盒壁放入收纳盒中。",
-          "按提示纸顺序对第二条毛巾重复步骤 2–6，完成后机械臂复位。"
+          "移动至观察位，按提示纸色条从上到下读取毛巾顺序，定位毛巾与收纳盒。",
+          "双臂夹住当前毛巾的一对相邻布角，提起并翻至对侧，在桌面完成一次对折。",
+          "重新夹住折好的两层，将毛巾送入盒内。允许布料随盒壁自然弯曲。",
+          "松爪后复核整条毛巾已留在盒内，再按色序处理下一条。"
         ],
         "en": [
-          "Move to the observation pose; read the top-to-bottom order of the color bars and locate the two towels and the box.",
-          "Take the current towel in the order; pick two corners from its outline, and each arm aligns with one corner, lowers and grips it.",
-          "Lift the towel and pull the arms apart so it hangs open, then lower while moving toward the robot to lay the towel flat on the table.",
-          "First fold: lift the two near corners, move them to the far side and lay them on the two far corners, then release.",
-          "Second fold: grip the front and back corners of the folded towel's left edge and fold it over onto the right edge, making quarters.",
-          "Grip both sides of the folded towel, lift it over the box wall and place it into the storage box.",
-          "Repeat steps 2–6 for the second towel in the card's order, then return to the home position."
+          "Move to the observation pose, read the towel colors from top to bottom and locate the towels and the box.",
+          "Use both arms to grip two adjacent corners of the current towel and fold them over once on the table.",
+          "Regrasp both layers of the folded towel and place it in the box, allowing it to bend naturally against the walls.",
+          "After release, verify that the entire towel remains in the box, then continue with the next color."
         ]
       },
       "atomic_actions": [
@@ -939,11 +933,11 @@
           "action_id": "M1",
           "action_name": "Move_Free",
           "arm": "双臂 / both",
-          "description": "移动至观察位，识别提示纸色条顺序、两条毛巾及收纳盒位置",
+          "description": "移动至观察位，读取色卡并定位平铺毛巾及收纳盒",
           "physical_medium": "开阔空间",
           "precision_correction": {
-            "tolerance": "末端到位误差 < 1 cm",
-            "correction": "到位后静止再取图"
+            "tolerance": "色条顺序和各物体清晰可见",
+            "correction": "到位后采集图像"
           }
         },
         {
@@ -951,11 +945,11 @@
           "action_id": "M3",
           "action_name": "Align_Coarse",
           "arm": "双臂 / both",
-          "description": "从当前揉皱毛巾的轮廓中选出两个可抓取的角，双臂夹爪分别对准",
-          "physical_medium": "揉皱的柔性布料",
+          "description": "对准当前颜色毛巾的一对相邻布角",
+          "physical_medium": "平铺柔性布料",
           "precision_correction": {
-            "tolerance": "中心偏差 ≤ 2 cm",
-            "correction": "用深度图检测角点；未识别到角点时，先抓起最高处将毛巾提起悬垂，再识别下端角点重新抓取"
+            "tolerance": "双爪可接近布角",
+            "correction": "根据相机画面修正落点"
           }
         },
         {
@@ -963,121 +957,85 @@
           "action_id": "F1",
           "action_name": "Touch_Detect",
           "arm": "双臂 / both",
-          "description": "夹爪下探，检测到接触即停止，随后夹住布角",
+          "description": "夹爪下探，检测接触并夹住布角",
           "physical_medium": "布料与桌面接触",
           "precision_correction": {
-            "tolerance": "触桌后回抬 ≤ 3 mm 再夹合",
-            "correction": "电流阈值触发停止，防止压桌"
+            "tolerance": "轻触布料",
+            "correction": "依据接触反馈限制下探"
           }
         },
         {
           "step": 4,
-          "action_id": "C1",
-          "action_name": "Dual_Hold_Move",
+          "action_id": "D3",
+          "action_name": "Cloth_Fold_Unfold",
           "arm": "双臂 / both",
-          "description": "双臂同持毛巾两角提起，并向两侧拉开，使毛巾悬垂展开",
+          "description": "翻转所夹的一侧，在桌面完成一次对折并松手",
           "physical_medium": "柔性布料",
           "precision_correction": {
-            "tolerance": "两夹爪间距 ≈ 所夹毛巾边的长度 − 2 cm",
-            "correction": "张力过大（电流升高）即停止外拉"
+            "tolerance": "完成一次对折",
+            "correction": "通过相机复核折叠状态"
           }
         },
         {
           "step": 5,
-          "action_id": "D3",
-          "action_name": "Cloth_Fold_Unfold",
+          "action_id": "C1",
+          "action_name": "Dual_Hold_Move",
           "arm": "双臂 / both",
-          "description": "铺平：双臂边下降边向机器人方向平移，使毛巾自远侧向近侧平铺在桌面上，夹爪保持夹持近侧两角",
-          "physical_medium": "柔性布料",
+          "description": "夹住折好毛巾的两层并提起",
+          "physical_medium": "折好的柔性布料",
           "precision_correction": {
-            "tolerance": "铺平后面积 ≥ 理想面积的 85%",
-            "correction": "相机检测褶皱与轮廓，不达标则重新提起铺放"
+            "tolerance": "搬运时保持夹持",
+            "correction": "通过相机和夹爪反馈确认抓持"
           }
         },
         {
           "step": 6,
-          "action_id": "D3",
-          "action_name": "Cloth_Fold_Unfold",
-          "arm": "双臂 / both",
-          "description": "第一次对折：双臂提起近侧两角，向远侧移动并放在远侧两角上，松开夹爪",
-          "physical_medium": "柔性布料",
+          "action_id": "M2",
+          "action_name": "Move_Obstacle",
+          "arm": "单臂或双臂 / one or both",
+          "description": "持毛巾越过盒壁，将折边送入收纳盒",
+          "physical_medium": "盒壁附近的柔性布料",
           "precision_correction": {
-            "tolerance": "折后边缘对齐误差 ≤ 3 cm",
-            "correction": "放下前用相机比对边缘并微调"
+            "tolerance": "通过盒口",
+            "correction": "根据相机反馈调整接近方向"
           }
         },
         {
           "step": 7,
-          "action_id": "D3",
-          "action_name": "Cloth_Fold_Unfold",
-          "arm": "双臂 / both",
-          "description": "第二次对折：双臂夹住对折后毛巾左侧边的前、后两角，向右翻折覆盖至右侧边上，形成四折",
-          "physical_medium": "柔性布料",
-          "precision_correction": {
-            "tolerance": "折后边缘对齐误差 ≤ 3 cm",
-            "correction": "放下前用相机比对边缘并微调"
-          }
-        },
-        {
-          "step": 8,
-          "action_id": "C1",
-          "action_name": "Dual_Hold_Move",
-          "arm": "双臂 / both",
-          "description": "双臂分别夹住折好的毛巾两侧，共同提起",
-          "physical_medium": "柔性布料（四折后）",
-          "precision_correction": {
-            "tolerance": "搬运过程中毛巾不散开",
-            "correction": "两夹爪同步运动，夹持电流保持在设定区间"
-          }
-        },
-        {
-          "step": 9,
-          "action_id": "M2",
-          "action_name": "Move_Obstacle",
-          "arm": "双臂 / both",
-          "description": "双臂持毛巾越过收纳盒盒壁移动至盒内上方",
-          "physical_medium": "障碍物附近空间（盒壁）",
-          "precision_correction": {
-            "tolerance": "毛巾底部高于盒壁 ≥ 3 cm",
-            "correction": "依据深度图测得的盒壁高度规划轨迹"
-          }
-        },
-        {
-          "step": 10,
           "action_id": "P2",
           "action_name": "Place_Coarse",
-          "arm": "双臂 / both",
-          "description": "下降至盒内后松开夹爪，将毛巾放入收纳盒，抬臂退出",
-          "physical_medium": "布料置于盒内",
+          "arm": "单臂或双臂 / one or both",
+          "description": "把毛巾外缘收进盒内，松爪后抬臂退出",
+          "physical_medium": "盒内柔性布料",
           "precision_correction": {
-            "tolerance": "毛巾整体位于盒内",
-            "correction": "相机复检，未入盒则重新夹取放置"
+            "tolerance": "整条毛巾留在盒内，允许沿盒壁自然弯曲",
+            "correction": "松爪后复核是否全部入盒"
           }
         }
       ],
-      "loop": "步骤 2–10 按提示纸颜色顺序对每条毛巾执行一次",
+      "loop": "步骤 2–7 按提示纸颜色顺序逐条执行，当前毛巾入盒后再处理下一条",
       "distinct_action_ids": [
         "M1",
         "M3",
         "F1",
-        "C1",
         "D3",
+        "C1",
         "M2",
         "P2"
       ],
       "generalization": {
-        "position": "两条毛巾的位置与揉皱形态随机；收纳盒与提示纸位置可调整",
-        "human_disturbance": "铺平或折叠过程中人为掀起毛巾一角或拉歪毛巾；放入前挪动收纳盒",
-        "visual_background": "更换桌面背景颜色与光照"
+        "position": "两条毛巾以平铺状态起始，位置可调整；收纳盒与提示纸位置可调整",
+        "human_disturbance": "当前毛巾对折完成且夹爪离开后、入盒前，裁判可掀开上层。机器人恢复这一折，再入盒并继续色序。",
+        "visual_background": "可更换桌面背景，对相似物干扰仍按色卡选取毛巾。"
       },
-      "workspace_and_safety": "全部操作在标准操作台作业空间内完成；布料无安全风险；下探动作设电流限位",
+      "workspace_and_safety": "全部操作在标准操作台作业空间内完成；布料下探和收纳动作采用接触反馈。",
       "video": {
-        "type": "仿真执行视频（头部相机第一视角） / Simulation execution video (head camera, first-person view)",
+        "type": "MuJoCo 脚本场景演示（头部相机第一视角） / Scripted MuJoCo scene demonstration (head camera)",
         "file": "videos/D5_towel_folding.mp4",
         "run_log": "videos/D5_towel_folding.json",
         "description": {
-          "zh": "仿真中机器人读取提示纸色条顺序（白、粉），依次将两条揉皱的毛巾铺平、对折两次并放入收纳盒。白色毛巾约 91% 位于盒内；粉色毛巾叠放在白色毛巾上方，约 79% 位于盒内，两端部分超出盒沿（仿真中布料不可压缩，折叠后长约 36 cm，收纳盒长 25 cm）。",
-          "en": "In simulation, the robot reads the card order (white, pink), then spreads each crumpled towel flat, folds it twice and places it into the storage box. About 91% of the white towel lies inside the box; the pink towel rests on top of it with about 79% inside the box and both ends partly over the rim (the simulated cloth cannot be compressed; the folded towel is about 36 cm long and the box 25 cm)."
+          "zh": "MuJoCo 脚本场景演示从上到下读取白、粉色条，依次展示每条毛巾的一次对折、入盒操作和松爪复核。",
+          "en": "The scripted MuJoCo demonstration reads the white and pink bars from top to bottom and shows the single fold, box-placement motion and post-release check for each towel in order."
         }
       }
     }

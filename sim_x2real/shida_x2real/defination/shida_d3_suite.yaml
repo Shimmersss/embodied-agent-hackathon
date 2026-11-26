@@ -86,9 +86,9 @@ robot_orders:
     asset_name: ex001
     gripper_variant: G
 scene_orders:
-- include: shida/d3_scene.yaml
+- include: shida/case_d3_scene.yaml
 task_orders:
-- include: shida/d3_task.yaml
+- include: shida/case_d3_task.yaml
 assembly_orders:
 - assembly_generator:
     name: shida_quanta_d3_env

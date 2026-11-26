@@ -40,9 +40,12 @@ def fr(nodes, key="towel", box=(0.46, 0.0)):
 f0 = flat()
 f1 = fold_y(f0, 0.0)
 f2 = fold_x(f1, 0.46)
+misaligned = f1.copy()
+misaligned[(NY - 1) * NX + NX // 2, 0] += 0.05
 cases = [
     ("flat", fr(f0), True, 0, False),
     ("folded once", fr(f1), False, 1, False),
+    ("misaligned edge midpoint", fr(misaligned), False, 0, False),
     ("folded twice", fr(f2), False, 2, False),
     ("folded twice, off the box", fr(f2, box=(0.46, 0.40)), False, 2, False),
     ("folded twice in the box", fr(f2 - np.r_[f2[:, :2].mean(0) - [0.46, 0.0], -0.004]), False, 2, True),
@@ -60,3 +63,4 @@ for name, f, spread, folds, inbox in cases:
     bad += not ok
     print(f"{'OK ' if ok else 'BAD'} {name:28s} spread {got[0]!s:5} folds {got[1]} in_box {got[2]!s:5}  want {spread}, {folds}, {inbox}")
 print("TOWEL SCORE OK" if not bad else f"{bad} WRONG")
+assert not bad

@@ -1,4 +1,4 @@
-"""Structured agent (AGENT_VARIANT=struct), round 6 (2026-11-24), for D1 (tape rolls -> box) and D3 (cube tower).
+"""Structured agent (AGENT_VARIANT=struct), round 6 (2026-11-24), for colour-ordered and structured manipulation tasks.
 
 Built on what rounds 1-5 showed:
 * WALLX only does well with short, plain commands; GPT's long "precise" wording failed (round 5, d1c3 0/0).
@@ -32,6 +32,7 @@ from agent_super import SuperAgent
 import card as card_mod
 from card import read_card
 from deepseek import image_part
+from grasp_feedback import raised_tapes
 
 ITEM_PATIENCE = int(os.environ.get("AGENT_ITEM_PATIENCE", "90"))   # chunks per wording before trying another way
 # Tasks without an order (D2, D4 items): round 8 d2c3 spent all 260 requests on the first object (the lying bottle) -
@@ -42,7 +43,10 @@ EASY_FIRST = ["battery", "tissue pack", "red tape roll", "playing-card box", "dr
 # v1.1 (2026-11-25, after the first runs): the words the agent says for a colour. In super's good D1 runs DeepSeek
 # said "ochre" / "earth yellow" / "light purple"; struct's plain "yellow" / "purple" never got a roll in (d1c3, d1b3).
 # "earth-yellow" is the organiser's name (土黄) for that roll.
-WORDS = {"d1": {"yellow": "earth-yellow", "purple": "light purple"}, "d3": {}}
+WORDS = {"d1": {"yellow": "earth-yellow", "purple": "purple" if os.environ.get("AGENT_D1_PLAIN_COLOUR", "0") == "1" else "light purple"}, "d3": {}}
+EXCLUDE_PATIENCE = int(os.environ.get("AGENT_EXCLUDE_PATIENCE", "35"))
+D4_SHORT_TOWEL = os.environ.get("AGENT_D4_SHORT_TOWEL", "0") == "1"
+COUNTS = {"two": 2, "three": 3, "four": 4, "five": 5}
 
 CAUTION = ('A wrong "yes" makes the robot skip work, a wrong "no" only costs a few seconds: answer yes only when you '
            'are sure. The head camera looks down at an angle, so objects behind or beside each other can look stacked '
@@ -125,8 +129,8 @@ Reply {"answers": {"<question id>": true|false, ...}, "on_top": {"<colour>": "<c
 # Root cause of the D2/D4 failures in round 7: the super agent wrote long free-text commands (24-43 words, "the small
 # black cylinder with the yellow cap", "the pink ring", several objects in one sentence). Here, as for D1/D3, code
 # writes every command from short templates, one object or one towel action at a time; the LLM only parses the task
-# into fixed vocabulary. Enabled per Demo with AGENT_STRUCT_DEMOS (default d1,d3; "all" = d1-d5).
-STRUCT_DEMOS = {x.strip() for x in os.environ.get("AGENT_STRUCT_DEMOS", "d1,d3").split(",") if x.strip()}
+# into fixed vocabulary. Enabled per Demo with AGENT_STRUCT_DEMOS (default d1,d3,d5; "all" = d1-d5).
+STRUCT_DEMOS = {x.strip() for x in os.environ.get("AGENT_STRUCT_DEMOS", "d1,d3,d5").split(",") if x.strip()}
 if "all" in STRUCT_DEMOS:
     STRUCT_DEMOS = {"d1", "d2", "d3", "d4", "d5"}
 OBJ_WORDS = {      # canonical name -> words the LLM may use
@@ -156,6 +160,10 @@ Name objects ONLY with these words: {vocab}.
   "left" or "right" (or null if there is no box).
 Reply {{"move": [..], "exclude": [..], "box_side": "left|right|null", "notes": "<one sentence>"}}"""
 
+VISUAL_ORDER = (" When the task leaves the order free, order the requested items by the current image. Start with a "
+                "clearly visible, separated item and an unobstructed route to its target. Leave ambiguous or "
+                "occluded items later. Keep every requested item in the list.")
+
 
 def item_steps(demo: str, move: list, box_side: str | None, task: str = "") -> list:
     """The checklist as steps; each step has its own commands (templates) and done question."""
@@ -165,10 +173,10 @@ def item_steps(demo: str, move: list, box_side: str | None, task: str = "") -> l
             n, p = m["object"], m["plate"]
             if n == "drink bottle":
                 cmds = [f"put the drink bottle upright onto the {p} plate", f"stand the drink bottle upright on the {p} plate"]
-                q = f"Is the drink bottle standing upright on the {p} plate (released, not held)?"
+                q = f"Does the released drink bottle stand upright with its base entirely inside the rim of the {p} plate?"
             else:
                 cmds = [f"put the {n} onto the {p} plate", f"pick up the {n} and put it on the {p} plate"]
-                q = f"Is the {n} lying on the {p} plate (released, not held)?"
+                q = f"Is the released {n} resting entirely inside the rim of the {p} plate?"
             steps.append({"c": n, "kind": "item", "cmds": cmds, "q": q})
     elif demo == "d4":
         side = "right" if box_side == "left" else "left"          # leave the towel away from the box
@@ -178,60 +186,102 @@ def item_steps(demo: str, move: list, box_side: str | None, task: str = "") -> l
         # round 8 d4c5: the clause alone got one towel grab (moved 7.6 cm); super's round-7 runs sent the organiser's
         # WHOLE task sentence and cleared the towel every time -> that sentence first, the clause as the rewording.
         full = " ".join(task.split())
-        cmds = ([full] if "towel" in full.lower() else []) + [
-            "lift the towel off and leave it on one side of the table",
+        short = "lift the towel off and leave it on one side of the table"
+        cmds = ([short] if D4_SHORT_TOWEL else []) + ([full] if "towel" in full.lower() else []) + [
+            short,
             f"lift the towel off and put it on the {side} side of the table"]
+        cmds = list(dict.fromkeys(cmds))
         steps.append({"c": "towel", "kind": "towel", "first": True,
                       "cmds": cmds,
-                      # round 8 d4c6: "off to one side" was judged "no" for a crumpled towel next to (not on) the
-                      # items, which the scoring counts as clear -> the question follows the scoring.
-                      "q": ("Is the towel lying on the table top (not on the floor), with every item (battery, tissue "
-                            "pack, playing-card box, red tape roll) fully visible and no part of the towel on any of them?"),
-                      # re-check after done: only what the referee's disturbance changes (round 8 d4c4 flip-flopped
-                      # done <-> reopen four times on the strict done question)
-                      # round 8 d4c6: asked as "still free?", a towel lying NEAR the items got two cautious "no"s
-                      # and the done towel step reopened for the rest of the run (items never moved). Asked as the
-                      # problem, the caution rule ("yes only when sure") now protects finished work.
-                      "undo_q": ("Is part of the towel now lying ON TOP of one of the items (battery, tissue pack, "
-                                 "playing-card box, red tape roll), covering it?")})
+                      "q": ("Is the large towel resting entirely on one side of the tabletop, with everything it "
+                            "covered now exposed? Base the answer on the items in this scene."),
+                      "undo_q": ("Is the large towel now covering a previously exposed item or visibly falling "
+                                 "off the tabletop?")})
         for n in move:
             steps.append({"c": n, "kind": "item", "cmds": [f"put the {n} into the brown box", f"pick up the {n} and put it in the brown box"],
-                          "q": f"Is the {n} inside the brown box (released, not held)?"})
+                          "q": f"Has the gripper released the {n}, with the entire item inside the walls and below the rim of the brown box?"})
     return steps
 
 
+def paired_cube_task(task: str) -> bool:
+    low = task.lower()
+    return ("cube" in low and ("in pairs" in low or "two cubes per stack" in low or "after two cubes" in low)
+            or "方块" in task and any(x in task for x in ("两两", "两个", "两块", "2块")))
+
+
+def single_fold_card_task(task: str) -> bool:
+    low = task.lower()
+    return ("towel" in low and "card" in low and "once" in low and "box" in low
+            or "毛巾" in task and "一次" in task and any(x in task for x in ("色卡", "色条", "提示纸")) and "盒" in task)
+
+
+def team_design_task(task: str) -> bool:
+    return paired_cube_task(task) or single_fold_card_task(task)
+
+
+def card_count(task: str) -> int | None:
+    m = re.search(r"\bexactly ([1-5]) colou?r bars?\b", task.lower())
+    return int(m[1]) if m else None
+
+
 def d5_steps(task: str, order: list | None = None) -> list:
-    """Single towel (order None): the steps of the task text. Two towels (the team's D5): for each towel in the card's
-    order, spread -> fold -> fold again -> into the box, every command and question naming the towel's colour."""
+    """Render the requested fold and storage steps for each towel in card order."""
     low = task.lower()
     steps = []
-    for col in (order or [None]):
-        t = f"{col} towel" if col else "towel"
+    named = re.search(r"fold (?:only )?the (white|pink) towel", low)
+    bag = "plastic bag" in low
+    single = single_fold_card_task(task)
+    check_corners = single and os.environ.get("AGENT_D5_CORNER_CHECK") == "1"
+    for col in (order or [named[1] if named else None]):
+        t = f"{col} towel" if col else "cloth towel" if bag else "towel"
         # questions only (WALLX gets the short name): d5t1 rerun, the pink towel alone on the table was judged "the
         # white towel lying flat" -- both are pale; say which one and how to tell them apart
         tq = {"white": "white towel (the paler cream / ivory one, NOT the peach-pink one)",
               "pink": "pink towel (the peach / salmon-pink one, NOT the paler cream-white one)"}.get(col, t)
         tag = f"{col} " if col else ""
-        if col or "spread" in low or "flat" in low or "unfold" in low:
+        if bag:
+            tq += " (matte woven cloth, distinct from the shiny plastic bag)"
+        if ("spread it flat before" in low
+                or not single and any(word in low for word in ("spread", "flat", "unfold"))):
             steps.append({"c": tag + "spread", "kind": "towel", "towel": col, "tq": tq,
                           "cmds": [f"spread the {t} flat on the table", f"unfold the {t} and lay it flat"],
                           "q": (f"Is the {tq} lying flat and fully spread out on the table (no corner folded over)? Spread out, it is "
                                 f"a large flat sheet about 30 x 40 cm, much bigger than the colour card; a small pile or "
                                 f"lump of cloth is NOT spread."),
                           "undo_q": f"Has the {tq} clearly been crumpled up again (no longer spread out or folded)?"})
+        if check_corners:
+            steps.append({"c": tag + "grip", "kind": "towel", "towel": col, "tq": tq,
+                          "cmds": [f"grip the two near corners of the {t} and lift them together",
+                                   f"with both arms, pinch the near corners of the {t} and raise that edge slightly"],
+                          "q": (f"Is each gripper visibly pinching a different corner of the same near edge of the {tq}, "
+                                "with both corners off the table? Check the head and wrist views."),
+                          "undo_q": (f"Has the gripper grip on the {tq} been lost with the towel open on the tabletop "
+                                     "and the near edge resting flat again?"),
+                          "patience": 2 * ap.VERIFY_EVERY})
         steps.append({"c": tag + "fold1", "kind": "towel", "towel": col, "tq": tq,
-                      "cmds": [f"fold the {t} in half", f"fold the {t} in half once"],
-                      "q": f"Is the {tq} folded in half (two layers, about half its flat size), lying on the table or in the box?",
-                      "undo_q": f"Has the {tq} clearly been opened out again (no longer folded in half)?"})
-        steps.append({"c": tag + "fold2", "kind": "towel", "towel": col, "tq": tq,
-                      "cmds": [f"fold the {t} in half again", f"fold the folded {t} in half once more"],
-                      "q": f"Is the {tq} folded in half twice (about a quarter of its flat size), lying on the table or in the box?",
-                      "undo_q": f"Has the {tq} clearly been opened out again (no longer folded in quarters)?"})
-        if col or "box" in low:
+                      "cmds": ([f"fold the held edge of the {t} over the opposite edge and release it on the table",
+                                f"bring the lifted corners of the {t} over to the opposite corners and set them down"]
+                               if check_corners else
+                               [f"fold the {t} in half once on the table" if single else f"fold the {t} in half",
+                                f"fold the {t} in half once"]),
+                      "q": (f"Is the {tq} folded in half once on the table, with two overlapping halves and both grippers released?"
+                            if single else f"Is the {tq} folded in half (two layers, about half its flat size), lying on the table or in the box?"),
+                      "undo_q": (f"Are the two halves of the {tq} clearly separated on the tabletop again, with both grippers clear?"
+                                 if single else f"Has the {tq} clearly been opened out again (no longer folded in half)?")})
+        if not single and ("twice" in low or "two times" in low):
+            steps.append({"c": tag + "fold2", "kind": "towel", "towel": col, "tq": tq,
+                          "cmds": [f"fold the {t} in half again", f"fold the folded {t} in half once more"],
+                          "q": f"Is the {tq} folded in half twice (about a quarter of its flat size), lying on the table or in the box?",
+                          "undo_q": f"Has the {tq} clearly been opened out again (no longer folded in quarters)?"})
+        if single or "box" in low:
             steps.append({"c": tag + "box", "kind": "towel", "towel": col, "tq": tq,
-                          "cmds": [f"put the folded {t} into the brown box", f"pick up the folded {t} and put it in the brown box"],
-                          "q": f"Is the folded {tq} inside the brown box (released, not held)?",
-                          "undo_q": f"Is the {tq} now lying on the table or the floor, outside the brown box?"})
+                          "cmds": ([f"put the folded {t} fully inside the brown box",
+                                    f"pick up both layers of the folded {t} and put it inside the brown box"]
+                                   if single else [f"put the folded {t} into the brown box",
+                                                   f"pick up the folded {t} and put it in the brown box"]),
+                          "q": (f"Is the entire {tq} inside the brown box, with both grippers released and no part hanging over "
+                                "the rim? The towel may curve against the walls."),
+                          **({} if single else {"undo_q": f"Is the {tq} now lying on the table or the floor, outside the brown box?"})})
     return steps
 
 
@@ -250,7 +300,11 @@ def d5_colour(word: str) -> str | None:
 def demo_of(task: str) -> str | None:
     low = task.lower()
     d = None
-    if "tape" in low and "box" in low and "towel" not in low:
+    if paired_cube_task(task):
+        d = "d3"
+    elif single_fold_card_task(task):
+        d = "d5"
+    elif "tape" in low and "box" in low and "towel" not in low:
         d = "d1"
     elif "cube" in low and ("stack" in low or "plate" in low or "tower" in low):
         d = "d3"
@@ -277,11 +331,13 @@ def norm(demo: str, word: str) -> str | None:
 
 
 class StructAgent(SuperAgent):
-    """Falls back to SuperAgent (all its methods) when the task is not D1 / D3."""
+    """Falls back to SuperAgent for tasks without a structured implementation."""
 
     def __init__(self):
         super().__init__()
         self.demo = None
+        self.paired = False
+        self.single_fold = False
         self.items: list[dict] = []      # {"c": colour, "status": todo|done, "tries": n, "since": chunk, "alt": k}
         self.exclude: list[str] = []
         self.k = 0                       # index of the current item
@@ -289,9 +345,11 @@ class StructAgent(SuperAgent):
         self.fix = None                  # active corrective command
         self.fix_kind = None             # "exclude" (look-alike held / put in), "clear" (object covered), "order"
         self.fix_colour = None           # the roll a "put it back" correction is about
+        self.exclude_given_up: set[str] = set()
         self.ordered = True              # task requires an order (card / "order" in the text): never break it
         self.checked_demo = False
         self.checks = 0
+        self.confirm_hold = os.environ.get("AGENT_CONFIRM_HOLD") == "1"
 
     # ------------------------------------------------------------------ helpers
     def _d(self):
@@ -306,11 +364,18 @@ class StructAgent(SuperAgent):
         return self.runs[key]
 
     def _below(self, i: int) -> str | None:
-        """The object the i-th one goes on (D3): the last earlier one that is not lost."""
+        """Return the selected support cube for this placement."""
+        if self.paired:
+            return self.items[i - 1]["c"] if i % 2 else None
         for j in range(i - 1, -1, -1):
             if self.items[j]["status"] != "lost":
                 return self.items[j]["c"]
         return None
+
+    def _pair_location(self, i):
+        locations = ("center",) if len(self.items) <= 2 else ("left side", "right side") if len(self.items) <= 4 else (
+            "left side", "center", "right side")
+        return f"the {locations[i // 2]} of the pink plate"
 
     def command(self) -> str:
         if self.fix:
@@ -318,17 +383,31 @@ class StructAgent(SuperAgent):
         d, it = self._d(), self.items[self.k]
         if "cmds" in it:
             return it["cmds"][it["alt"] % len(it["cmds"])]
+        if self.demo == "d1" and "below the rim" in (self.task or "").lower():
+            roll = f"the {self.w(it['c'])} tape roll"
+            return (f"pick up {roll} and lay it flat below the rim of the brown box"
+                    if it["alt"] % 2 else f"put {roll} flat inside the brown box, below the rim, and release it")
         if self.demo == "d3":
-            tpl = d["place0"] if self.k == 0 else d["place"]
-            return tpl[it["alt"] % len(tpl)].format(c=self.w(it["c"]), p=self.w(self._below(self.k)))
+            below = self._below(self.k)
+            if self.paired and below is None:
+                verb = "place" if it["alt"] % 2 else "put"
+                return f"{verb} the {self.w(it['c'])} cube on {self._pair_location(self.k)}"
+            tpl = d["place0"] if below is None else d["place"]
+            return tpl[it["alt"] % len(tpl)].format(c=self.w(it["c"]), p=self.w(below))
+        if self.demo == "d1" and it["alt"] % len(d["place"]) == 1 and it["c"] in ("purple", "yellow"):
+            return f"put the {it['c']} tape roll into the brown box"
         return d["place"][it["alt"] % len(d["place"])].format(c=self.w(it["c"]))
 
     def _superseded(self, i: int) -> bool:
-        """D5: a towel's spread / fold step stops being true once its next step is done (a folded towel is not
-        spread flat); only the towel's most advanced finished step is re-checked."""
+        """D5: a towel's spread / fold step stops being true once its next step is done; also skip re-checking
+        spread while that towel is actively being folded or boxed."""
         it = self.items[i]
-        return self.demo == "d5" and any(x["status"] == "done" and x.get("towel") == it.get("towel")
-                                         for x in self.items[i + 1:])
+        if self.demo != "d5":
+            return False
+        if it["c"].endswith("spread") and self.k < len(self.items) and self.k > i and self.items[self.k].get("towel") == it.get("towel"):
+            return True
+        return any(x["status"] == "done" and x.get("towel") == it.get("towel")
+                   for x in self.items[i + 1:])
 
     def _keep_question(self, i: int) -> str:
         """Re-check of a finished step (yes = still fine): its own keep question if it has one, else the done question.
@@ -339,8 +418,18 @@ class StructAgent(SuperAgent):
         if "q" in self.items[i]:
             return self.items[i]["q"]
         d, c = self._d(), self.w(self.items[i]["c"])
+        if self.demo == "d1" and "below the rim" in (self.task or "").lower():
+            return f"Has the gripper released the {c} tape roll entirely below the rim and inside the walls of the brown box?"
         if self.demo == "d3":
-            return (d["done_q0"] if i == 0 else d["done_q"]).format(c=c, p=self.w(self._below(i)))
+            below = self._below(i)
+            if self.paired and below is None:
+                if len(self.items) <= 2 and os.environ.get("AGENT_D3_PLATE_CHECK") == "contained":
+                    return (f"Is the {c} cube fully supported by the pink plate, anywhere inside its rim, "
+                            "with no other cube underneath and no gripper touching it?")
+                return f"Is the {c} cube resting directly on {self._pair_location(i)} as a base, with the gripper clear?"
+            if self.paired:
+                return f"Is the {c} cube resting directly on top of the {self.w(below)} cube, with the gripper clear?"
+            return (d["done_q0"] if below is None else d["done_q"]).format(c=c, p=self.w(below))
         return d["done_q"].format(c=c)
 
     # ------------------------------------------------------------------ LLM roles
@@ -348,35 +437,47 @@ class StructAgent(SuperAgent):
         if self.demo in ("d2", "d4", "d5"):
             return self.parse_steps(views)
         d = self._d()
+        task_lower = self.task.lower()
+        explicit = re.search(r"follow this colour sequence: ([a-z, ]+)\.", task_lower) if self.paired else None
+        selection = re.search(r"use only these cube colours: ([a-z, ]+)\.", task_lower) if self.paired else None
+        refers_to_card = not explicit and (self.paired or "card" in task_lower)
+        count = re.search(r"\ball (two|three|four|five) (?:tape rolls|cubes)\b", task_lower)
+        expected = card_count(self.task) or (COUNTS[count.group(1)] if count else None)
         card = None
         card_words = d["colours"]
-        if "card" in self.task.lower() and views.get("camera_front"):
+        if refers_to_card and views.get("camera_front"):
             # two tries: without the card the head-image fallback dropped a colour on the dark mat (audit
             # 2026-11-25: d1c6 excluded purple, d3c6 green), so a failed read is retried before falling back
             for attempt in (1, 2):
                 try:
                     os.makedirs(os.path.join(ap.STATE_DIR, "frames"), exist_ok=True)
-                    card = read_card(self.llm, views["camera_front"], os.path.join(ap.STATE_DIR, "frames", "card_crop.jpg"), colours=card_words)
+                    card = read_card(self.llm, views["camera_front"], os.path.join(ap.STATE_DIR, "frames", "card_crop.jpg"),
+                                     colours=card_words, expected_bars=expected if self.paired else None)
                 except Exception as exc:
                     card = {"found": False, "error": repr(exc)}
                 ap.log(event="card", attempt=attempt, **card)
-                if card.get("found"):
+                known = [norm(self.demo, b) for b in card.get("bars", [])]
+                if card.get("found") and (not self.paired or
+                                          (len(known) == len(set(known)) and all(known) and (not expected or len(known) == expected))):
                     break
         raw_bars = list((card or {}).get("bars", [])) if card and card.get("found") else []
         bars = [norm(self.demo, b) for b in raw_bars]
         text = f"Task: {self.task}\n"
         if bars:
             shown = [b or f"{r} (map it to one of the colour words)" for b, r in zip(bars, raw_bars)]
-            text += f"Colour card, top to bottom (read from a zoomed crop, reliable): {shown}\n"
+            if expected and len(set(b for b in bars if b)) < expected:
+                text += f"Partial colour card, top to bottom: {shown}. The task asks for {expected} objects. Use the full image to recover the missing colours and their positions.\n"
+            else:
+                text += f"Colour card, top to bottom (read from a zoomed crop, reliable): {shown}\n"
         text += "Head camera image:"
         out = self.llm.ask_json(PARSE.format(colours=", ".join(d["colours"]), obj=d["obj"], hints=HINTS[self.demo]),
                                 [{"type": "text", "text": text}] + self._views(views, ("camera_front",)), max_tokens=3000)
         items = [c for c in (norm(self.demo, x) for x in out.get("items", [])) if c]
         present = [c for c in (norm(self.demo, x) for x in out.get("present", [])) if c]
         exclude = [c for c in (norm(self.demo, x) for x in out.get("exclude", [])) if c]
-        if "card" in self.task.lower():          # a colour read twice: the later bar is unknown, not a duplicate roll
+        if refers_to_card:          # a colour read twice: the later bar is unknown, not a duplicate roll
             bars = [b if b not in bars[:i] else None for i, b in enumerate(bars)]
-        if None in bars and "card" in self.task.lower():
+        if None in bars and refers_to_card:
             # a bar whose colour word maps to none of ours must not be dropped: its roll would then be excluded as a
             # look-alike. Fill it from the rolls on the table no other bar claims, else from the LLM's own order.
             missing = [c for c in dict.fromkeys(present) if c not in bars]
@@ -388,11 +489,29 @@ class StructAgent(SuperAgent):
             elif len(items) == len(bars) and all(b is None or b == it for b, it in zip(bars, items)):
                 bars = list(items)
             ap.log(event="card_fill", raw=raw_bars, before=before, after=bars, present=present, llm_items=items)
-        if bars and "card" in self.task.lower():          # the card decides the order; code checks the LLM
+        known_bars = [b for b in bars if b]
+        if (known_bars and expected and len(known_bars) < expected == len(items) == len(set(items))
+                and [c for c in items if c in known_bars] == known_bars):
+            ap.log(event="card_complete_from_view", known=known_bars, completed=items)
+            bars = items
+        if bars and refers_to_card:          # the card decides the order; code checks the LLM
             if items != [b for b in bars if b]:
                 ap.log(event="parse_fix", llm_items=items, card=bars)
             items = [b for b in bars if b]
             exclude = sorted(set(exclude) | (set(present) - set(items)))
+        if explicit:
+            items = [norm("d3", c.strip()) for c in explicit[1].split(",")]
+        elif self.paired:
+            if not bars or not all(bars) or (expected is not None and len(bars) != expected) or len(bars) > len(card_words):
+                ap.log(event="ordered_card_unresolved", demo=self.demo, expected=expected, card=bars)
+                return
+            if selection:
+                wanted = {norm("d3", c.strip()) for c in selection[1].split(",")}
+                items = [c for c in bars if c in wanted]
+                if set(items) != wanted:
+                    ap.log(event="ordered_card_unresolved", demo=self.demo, selected=sorted(wanted - {None}), card=bars)
+                    return
+                exclude = sorted(set(exclude) | (set(bars) - wanted))
         seen, uniq = set(), []
         for c in items:
             if c not in seen:
@@ -410,11 +529,12 @@ class StructAgent(SuperAgent):
         """D2 / D4: the LLM names what to move (fixed vocabulary), code checks it and builds the steps; D5 from text."""
         box_side, move, exclude, notes = None, [], [], None
         if self.demo in ("d2", "d4"):
+            visual_order = os.environ.get("AGENT_VISUAL_ORDER") == "1"
             detail = (", each with its plate colour: [{\"object\": \"...\", \"plate\": \"red|blue|yellow|pink\"}] "
                       "(the plate the task assigns it to)") if self.demo == "d2" else " into the brown box"
             vocab = "battery, drink bottle, playing-card box, tissue pack, marker pen" if self.demo == "d2" else \
                 "towel, battery, tissue pack, playing-card box, red tape roll, hand towel"
-            out = self.llm.ask_json(PARSE_STEPS.format(vocab=vocab, move_detail=detail),
+            out = self.llm.ask_json(PARSE_STEPS.format(vocab=vocab, move_detail=detail) + (VISUAL_ORDER if visual_order else ""),
                                     [{"type": "text", "text": f"Task: {self.task}\nHead camera image:"}] +
                                     self._views(views, ("camera_front",)), max_tokens=3000)
             notes = out.get("notes")
@@ -435,11 +555,19 @@ class StructAgent(SuperAgent):
                     ("battery", "tissue pack", "playing-card box", "red tape roll")
                 moved = {m["object"] if isinstance(m, dict) else m for m in move}
                 exclude = list(dict.fromkeys(exclude + [n for n in names if n not in moved]))
-            key = lambda m: EASY_FIRST.index(m["object"] if isinstance(m, dict) else m) if (m["object"] if isinstance(m, dict) else m) in EASY_FIRST else 9   # noqa: E731
-            move = sorted(move, key=key)
+            if not visual_order:
+                key = lambda m: EASY_FIRST.index(m["object"] if isinstance(m, dict) else m) if (m["object"] if isinstance(m, dict) else m) in EASY_FIRST else 9   # noqa: E731
+                move = sorted(move, key=key)
             self.items = [dict(st, status="todo", tries=0, since=0, alt=0) for st in item_steps(self.demo, move, box_side, self.task or "")]
         else:
-            order = self.d5_order(views) if "card" in self.task.lower() else None
+            ordered_card = self.single_fold or "card" in self.task.lower()
+            order = self.d5_order(views, count=card_count(self.task), strict=self.single_fold) if ordered_card else None
+            selection = re.search(r"work only on the (white|pink) towel", self.task.lower())
+            if selection and order:
+                order = [colour for colour in order if colour == selection[1]]
+            if self.single_fold and not order:
+                ap.log(event="ordered_card_unresolved", demo=self.demo, expected=card_count(self.task))
+                return
             self.items = [dict(st, status="todo", tries=0, since=0, alt=0) for st in d5_steps(self.task, order)]
         moving = {x["c"] for x in self.items}
         self.exclude = [e for e in exclude if e not in moving]
@@ -449,48 +577,58 @@ class StructAgent(SuperAgent):
         ap.log(event="plan", variant="struct", demo=self.demo, steps=[x["cmds"][0] for x in self.items],
                exclude=self.exclude, box_side=box_side, notes=notes)
 
-    def d5_order(self, views: dict) -> list:
-        """The two towels' order from the card (white bar = white on white paper). Reader first; when it does not
-        give both colours, one direct question on the card crop / head image; last resort: the order of the photos
-        in the team's design (white, pink)."""
+    def d5_order(self, views: dict, count=None, strict=False) -> list:
+        """Read the towel colours from the actual card in top-to-bottom order."""
         bars, card = [], {}
-        card_words = ["white", "pink"]
-        if views.get("camera_front"):
-            for attempt in (1, 2):
+        head = views.get("camera_front")
+        allowed_counts = (count,) if count is not None else (1, 2) if strict else (2,)
+        if strict and head:
+            # For the two towel colours, use a tailored question on the head image before trying slower crops.
+            out = self.llm.ask_json(
+                "Read the printed colour-order card. Reply with JSON only.",
+                [{"type": "text", "text": "Find the small rectangular paper card on the table. Ignore the large fabric "
+                  "towels and the storage box. A white bar has a thin black outline. Read the paper's white and/or pink "
+                  f"regions from far (top) to near (bottom). The valid number of regions is {allowed_counts}. "
+                  'Reply {"bars": ["white", "pink"]} with only the observed paper regions, or {"bars": []} if unreadable.'}]
+                + self._views(views, ("camera_front",)), max_tokens=800)
+            answers = out.get("bars")
+            order = [d5_colour(b) for b in answers] if isinstance(answers, list) else []
+            ap.log(event="card_d5_head", order=order, expected=allowed_counts)
+            if len(order) in allowed_counts and all(order) and len(order) == len(set(order)):
+                return order
+        if head:
+            for attempt in range(1, 2 if strict else 3):
                 try:
                     os.makedirs(os.path.join(ap.STATE_DIR, "frames"), exist_ok=True)
-                    card = read_card(self.llm, views["camera_front"], os.path.join(ap.STATE_DIR, "frames", "card_crop.jpg"), colours=card_words)
+                    card = read_card(self.llm, head, os.path.join(ap.STATE_DIR, "frames", "card_crop.jpg"),
+                                     colours=["white", "pink"], expected_bars=count)
                 except Exception as exc:
                     card = {"found": False, "error": repr(exc)}
                 ap.log(event="card", attempt=attempt, **card)
-                if card.get("found"):
-                    break
-            bars = [c for c in (d5_colour(b) for b in (card.get("bars") or [])) if c]
-        order = list(dict.fromkeys(bars))
-        if len(order) < 2:
-            # d5t1: the reader found the card (box) but read no bars (small, a pale pink bar and a white one on white
-            # paper). Ask the one thing that matters on a zoomed crop of where it found the card.
-            parts = self._views(views, ("camera_front",))
-            box = next((t.get("box") for t in (card.get("tries") or []) if t.get("box")), None)
-            if box and views.get("camera_front"):
-                try:
-                    img = Image.open(io.BytesIO(base64.b64decode(views["camera_front"]))).convert("RGB")
-                    crop = card_mod._zoom(img, card_mod._around(box, img.width, img.height, 1.6))
-                    crop.save(os.path.join(ap.STATE_DIR, "frames", "card_crop_d5.jpg"))
-                    parts = [image_part(card_mod._b64(crop))]
-                except Exception as exc:
-                    ap.log(event="card_d5_crop_error", error=repr(exc))
-            out = self.llm.ask_json(
-                "You read colour-order cards. Reply with JSON only.",
-                [{"type": "text", "text": "The small paper card on the table has two equal horizontal halves: one pink, one "
-                  "white with a thin black frame (it can look like blank paper). The top of the image is the far edge "
-                  "of the table = the top of the card. Is the pink bar the TOP half or the BOTTOM half of the card? "
-                  "Reply {\"pink\": \"top|bottom\", \"confidence\": \"high|medium|low\"}."}] + parts, max_tokens=800)
-            order = ["pink", "white"] if str(out.get("pink", "")).lower().startswith("top") else ["white", "pink"]
-            ap.log(event="card_d5_fallback", answer=out, order=order, read=bars, zoomed=bool(box))
-        if sorted(order) != ["pink", "white"]:
-            ap.log(event="card_d5_default", read=bars)
-            order = ["white", "pink"]
+                bars = [d5_colour(b) for b in (card.get("bars") or [])] if card.get("found") else []
+                if len(bars) in allowed_counts and all(bars) and len(bars) == len(set(bars)):
+                    return bars
+        if strict:
+            return []
+
+        # Compatibility path for the previous two-towel tasks with exact known card composition.
+        parts = self._views(views, ("camera_front",))
+        box = next((t.get("box") for t in (card.get("tries") or []) if t.get("box")), None)
+        if box and head:
+            try:
+                img = Image.open(io.BytesIO(base64.b64decode(head))).convert("RGB")
+                crop = card_mod._zoom(img, card_mod._around(box, img.width, img.height, 1.6))
+                crop.save(os.path.join(ap.STATE_DIR, "frames", "card_crop_d5.jpg"))
+                parts = [image_part(card_mod._b64(crop))]
+            except Exception as exc:
+                ap.log(event="card_d5_crop_error", error=repr(exc))
+        out = self.llm.ask_json(
+            "You read colour-order cards. Reply with JSON only.",
+            [{"type": "text", "text": "The card has a white half with a thin black frame and a pink half. "
+              "The far edge is the top of the card. Is the pink bar the TOP half or the BOTTOM half of the card? "
+              'Reply {"pink": "top|bottom"}.'}] + parts, max_tokens=800)
+        order = ["pink", "white"] if str(out.get("pink", "")).lower().startswith("top") else ["white", "pink"]
+        ap.log(event="card_d5_fallback", answer=out, order=order, read=bars, zoomed=bool(box))
         return order
 
     def check(self, views: dict, final: bool = False) -> dict:
@@ -500,13 +638,15 @@ class StructAgent(SuperAgent):
             qs["cur"] = self._done_question(self.k)
             if self.demo in ("d1", "d3"):
                 qs["free"] = f"Is the {self.w(self.items[self.k]['c'])} {d['obj']} free to grasp (nothing lying on top of it)?"
-                qs["here"] = (f"Is the {self.w(self.items[self.k]['c'])} {d['obj']} still on the table top (not fallen to the "
-                              f"floor or out of sight)?")
+                name = f"{self.w(self.items[self.k]['c'])} {d['obj']}"
+                qs["here"] = f"Is the {name} visible on the table, in a gripper, or in the target?"
+                qs["fallen"] = f"Is the {name} visibly falling off or below the tabletop? Answer no if it is hidden."
             elif self.items[self.k].get("kind") == "item":
                 qs["here"] = f"Is the {self.items[self.k]['c']} still on the table top (not fallen to the floor or out of sight)?"
-            elif self.demo == "d5" and self.items[self.k].get("towel"):     # round 8 d5c1: the towel fell to the floor
-                t = self.items[self.k].get("tq") or f"{self.items[self.k]['towel']} towel"
+            elif self.demo == "d5":
+                t = self.items[self.k]["tq"]
                 qs["here"] = f"Is the {t} on the table top, in the brown box or held by a gripper (not on the floor)?"
+                qs["fallen"] = f"Is the {t} visibly on the floor or falling below the tabletop? Answer no if hidden."
             if self.demo == "d1":          # WALLX sometimes takes a roll that comes later: see _apply 3b
                 for j in range(self.k + 1, len(self.items)):
                     if self.items[j]["status"] == "todo":
@@ -518,7 +658,7 @@ class StructAgent(SuperAgent):
                 else:
                     qs[f"keep{i}"] = self._keep_question(i)
             elif it["status"] == "lost":                 # maybe it was only hidden: watch for it coming back
-                name = (it.get("tq") or f"{it['towel']} towel") if it.get("towel") else it["c"] if "cmds" in it else f"{self.w(it['c'])} {d['obj']}"
+                name = it.get("tq") or (it["c"] if "cmds" in it else f"{self.w(it['c'])} {d['obj']}")
                 q = f"Is the {name} on the table top now (visible)?"
                 if q not in qs.values():                 # D5: one question per towel, not per step
                     qs[f"back{i}"] = q
@@ -562,7 +702,7 @@ class StructAgent(SuperAgent):
             extra = [c for c in r.get("in_target", []) if c not in expected]
             if self._streak("extra", bool(extra)) >= ap.CONFIRM:
                 fix = d["undo_in"].format(c=self.w(extra[0]))
-        if fix:
+        if fix and fix not in self.exclude_given_up:
             if fix != self.fix:
                 ap.log(event="corrective", command=fix, previous=self.fix, reason="excluded / unexpected object in the target")
                 self.fix, self.fix_kind = fix, "exclude"
@@ -573,9 +713,14 @@ class StructAgent(SuperAgent):
             bad = self._streak(f"undo{i}", a.get(f"undo{i}", False)) if f"undo{i}" in a else \
                 self._streak(f"keep{i}", not a.get(f"keep{i}", True))
             if it["status"] == "done" and bad >= ap.CONFIRM:
-                reopen = range(i, len(self.items)) if self.demo == "d3" else \
-                    [j for j in range(i, len(self.items)) if self.items[j].get("towel") == it.get("towel")] \
-                    if self.demo == "d5" else [i]
+                if self.paired:
+                    reopen = range(i, min((i // 2 + 1) * 2, len(self.items)))
+                elif self.demo == "d3":
+                    reopen = range(i, len(self.items))
+                elif self.demo == "d5":
+                    reopen = [j for j in range(i, len(self.items)) if self.items[j].get("towel") == it.get("towel")]
+                else:
+                    reopen = [i]
                 for j in reopen:
                     self.items[j]["status"] = "todo"
                     self.runs.pop(f"keep{j}", None)
@@ -584,6 +729,10 @@ class StructAgent(SuperAgent):
                 self.k = min(self.k, i) if (self.demo in ("d3", "d5") or it.get("first")) else self.k
                 self.history.append({"step": it["c"], "result": "disturbed"})
                 self.chunks = 0
+                if self.paired or self.single_fold:
+                    self.runs.pop("cur", None)
+                    self.runs.pop("gone", None)
+                    return
                 break
         # 2a. a "lost" object is seen on the table again (it was only hidden): take it up again
         for i, x in enumerate(self.items):
@@ -600,7 +749,8 @@ class StructAgent(SuperAgent):
         # 2b. the current object fell off the table / is gone (round 7 d1c3: the yellow roll was pushed to the floor and
         #     the agent kept asking for it until time ran out): give it up, carry on with the rest in order
         it = self.items[self.k]
-        if self._streak("gone", "here" in a and not a["here"]) >= ap.CONFIRM:
+        gone = a.get("fallen", False) if self.demo in ("d1", "d3") or self.single_fold else "here" in a and not a["here"]
+        if self._streak("gone", gone) >= ap.CONFIRM:
             it["status"] = "lost"
             for y in self.items:                     # D5: the towel's remaining steps go with it
                 if it.get("towel") and y.get("towel") == it.get("towel") and y["status"] == "todo":
@@ -618,6 +768,31 @@ class StructAgent(SuperAgent):
             ap.log(event="item_done", item=self.k, colour=it["c"], chunks=self.chunks)
             self._next()
             return
+        if self.demo == "d1" and self.ordered:
+            # A hidden lower roll can still be on the bench. Expose it before
+            # issuing a grab, and preserve the order of placement in the box.
+            top = norm(self.demo, (r["on_top"] or {}).get(it["c"], "none") or "none")
+            later = [x["c"] for x in self.items[self.k + 1:] if x["status"] == "todo" and x["c"] not in self.exclude]
+            blocker, by_depth = None, False
+            if not a.get("free", True) and top in later:
+                blocker = top
+            elif not a.get("here", True) and not a.get("free", True) and later:
+                raised = raised_tapes(views.get("camera_front"), self.state or {}, [self.w(c) for c in later])
+                blocker = next((c for c in later if self.w(c) in raised), None)
+                by_depth = blocker is not None
+            streak = 0
+            if blocker:
+                streak = it.get("cover_streak", 0) + 1 if it.get("cover_top") == blocker else 1
+            it["cover_top"], it["cover_streak"] = blocker, streak
+            if blocker and streak >= ap.CONFIRM and blocker != it.get("cover_attempted"):
+                self.fix = (f"put the {self.w(blocker)} tape roll on an empty part of the table" if by_depth else
+                            d["clear_top"].format(top=self.w(blocker), c=self.w(it["c"])))
+                self.fix_kind = "clear"
+                it["cover_attempted"] = blocker
+                self.chunks = 0
+                self.recoveries += 1
+                ap.log(event="corrective", command=self.fix, reason="raised roll over hidden target" if by_depth else "covered")
+                return
         # 3b. D1: WALLX picked up a roll that comes later. Ordered task (the card / the text sets the order): it must go
         #     back on the table first, the order is never broken. No order required: let WALLX finish that roll.
         for j in range(self.k + 1, len(self.items)):
@@ -639,7 +814,8 @@ class StructAgent(SuperAgent):
                 return
         # 4. no progress for a while: clear what lies on it, then another wording, then (D1 only) come back later
         free = not self.ordered and not it.get("first")
-        if self.chunks >= (ITEM_PATIENCE_FREE if free else ITEM_PATIENCE) * (1 + it["tries"]):
+        patience = it.get("patience", ITEM_PATIENCE_FREE if free else ITEM_PATIENCE)
+        if self.chunks >= patience * (1 + it["tries"]):
             it["tries"] += 1
             top = norm(self.demo, (r["on_top"] or {}).get(it["c"], "none") or "none")
             if not a.get("free", True) and top and top != it["c"]:
@@ -659,7 +835,11 @@ class StructAgent(SuperAgent):
             self.recoveries += 1
 
     def _next(self):
-        self.k = next((i for i, x in enumerate(self.items) if x["status"] == "todo"), len(self.items))
+        self.k = next((i for i, x in enumerate(self.items) if x["status"] == "todo"
+                       and (not self.paired or i % 2 == 0 or self.items[i - 1]["status"] == "done")), len(self.items))
+        if self.single_fold and any(x["status"] != "done" for x in self.items[:self.k]):
+            self.k = len(self.items)
+        self.runs.pop("cur", None)
         self.chunks, self.since_check = 0, 0
         if self.k < len(self.items):
             self.items[self.k]["since"] = 0
@@ -685,6 +865,12 @@ class StructAgent(SuperAgent):
             extra = [c for c in r.get("in_target", []) if c not in expected]
             if not extra and not any(a.get(f"in_{c}") or a.get(f"held_{c}") for c in self.exclude):
                 ap.log(event="corrective_done", reason="excluded objects clear")
+                self.fix = self.fix_kind = None
+                self.chunks = 0
+            elif self.chunks >= EXCLUDE_PATIENCE:
+                ap.log(event="corrective_done", reason="gave up undo", command=self.fix)
+                if self.fix:
+                    self.exclude_given_up.add(self.fix)
                 self.fix = self.fix_kind = None
                 self.chunks = 0
 
@@ -719,7 +905,7 @@ class StructAgent(SuperAgent):
             self.checked_demo = True
             self.demo = demo_of(req.get("instruction") or "")
             if self.demo is None:
-                ap.log(event="struct_fallback", reason="not D1/D3: super agent")
+                ap.log(event="struct_fallback", reason="no structured template: super agent")
         if self.demo is None:
             return super().instruction_for(req, last_idle)
         self.n_req += 1
@@ -727,6 +913,8 @@ class StructAgent(SuperAgent):
         self.state = req.get("state")
         if self.task is None:
             self.task = req.get("instruction") or ""
+            self.paired = self.demo == "d3" and paired_cube_task(self.task)
+            self.single_fold = self.demo == "d5" and single_fold_card_task(self.task)
             self.warmup = ap.WARMUP_CHUNKS
             os.makedirs(os.path.join(ap.STATE_DIR, "frames"), exist_ok=True)
             ap.log(event="episode", task=self.task, variant="struct", demo=self.demo)
@@ -740,6 +928,9 @@ class StructAgent(SuperAgent):
         if self.done:
             return ap.HOME
         if not self.items:
+            if self.paired or self.single_fold:
+                self.warmup = 1
+                return ap.HOME if ap.NO_HOME else "conformance check"
             return self.task
         self.chunks += 1
         self.since_check += 1
@@ -752,9 +943,21 @@ class StructAgent(SuperAgent):
                 r = self.check(views)
                 self._clear_fix(r)
                 self._apply(views, r)
+        if self.confirm_hold and not self.fix and self.k < len(self.items) and 0 < self.runs.get("cur", 0) < ap.CONFIRM:
+            # The first view already shows this step complete. Pause the old
+            # motion and confirm on the next camera observation.
+            self.since_check = ap.VERIFY_EVERY
+            if self.sent != "conformance check":
+                ap.log(event="confirm_hold", step=self.k, item=self.items[self.k]["c"])
+            self.sent = "conformance check"
+            return self.sent
         if self.k >= len(self.items) and not self.fix:
             self.since_check = max(self.since_check, ap.VERIFY_EVERY - 2)   # look again soon for the final check
-            instr = self.sent or self.task
+            if self.paired or self.single_fold:
+                target = "pink plate" if self.paired else "brown box"
+                instr = f"move both empty grippers clear of the {target}" if ap.NO_HOME else "conformance check"
+            else:
+                instr = self.sent or self.task
         else:
             instr = self.command() if self.k < len(self.items) or self.fix else self.task
         if instr != self.sent:

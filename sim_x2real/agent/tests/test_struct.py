@@ -6,6 +6,7 @@ import importlib
 import os
 import sys
 import tempfile
+from unittest.mock import patch
 
 import numpy as np
 
@@ -142,19 +143,22 @@ print("3 look-alike:", sent)
 assert "put the orange tape roll back on the table" in sent
 assert sent[2] == "put the red tape roll into the brown box"   # resumes the current roll
 
-# 4. a covered roll: after the patience, clear what lies on it, then go back to it
+# 4. A covered roll stays in the plan while hidden. Clear the confirmed blocker and resume.
 def ans4(ids, n):
     out = {k: False for k in ids}
     out["free"] = n > 12
+    out["here"] = n > 12
     out["on_top"] = {"purple": "red"}
     return out
 
 
+ans4.sets_here = True
 ap, a, fake = load({"items": ["purple", "red"], "exclude": [], "present": ["purple", "red"]}, ans4, ["purple", "red"])
 sent = drive(a, D1, 40)
 print("4 covered:", sent)
 assert "take the red tape roll off the light purple tape roll and put it on the table" in sent
 assert sent[-1].startswith("put the light purple tape roll") or sent[-1].startswith("pick up the light purple")
+assert a.items[0]["status"] == "todo"
 
 # 5. a task struct does not know -> the super agent (its own prompts), no struct parse
 ap, a, fake = load({}, lambda ids, n: {}, [])
@@ -271,10 +275,19 @@ print("11 D5:", sent)
 assert sent[:4] == ["spread the towel flat on the table", "fold the towel in half", "fold the towel in half again",
                     "put the folded towel into the brown box"]
 assert "parse" not in fake.systems                   # D5 steps come from the task text, no LLM parse
-# 12. the current roll falls off the table (two "not here" answers) -> given up, the next roll in order follows
+for task, expected in [
+    ("Fold the towel in half once.", "fold the towel in half"),
+    ("Fold only the pink towel in half once. Do not move the white towel.", "fold the pink towel in half"),
+]:
+    ap, a, _ = load({}, lambda ids, n: {"cur": False}, [])
+    sent = drive(a, task, 6)
+    assert [item["cmds"][0] for item in a.items] == [expected], sent
+
+# 12. Two observations of a roll below the table allow advancing to the next roll.
 def ans12(ids, n):
     out = {k: (k == "free" or k.startswith("keep")) for k in ids}
     out["here"] = n not in (2, 3)
+    out["fallen"] = n in (2, 3)
     return out
 
 
@@ -291,10 +304,25 @@ a.items = [{"c": c, "status": st, "tries": 0, "since": 0, "alt": 0} for c, st in
 a.k = 2
 print("12b tower:", a.command())
 assert a.command() == "stack the green cube on top of the red cube"
+
+def occluded_cube(ids, _n):
+    return dict.fromkeys(ids, False)
+
+
+occluded_cube.sets_here = True
+ap, a, _ = load({"items": ["red", "yellow"], "exclude": [], "present": ["red", "yellow"]}, occluded_cube, ["red", "yellow"])
+sent = drive(a, D3, 16)
+assert a.k == 0 and a.items[0]["status"] == "todo", sent
+a.items[0]["status"] = "lost"
+a._next()
+assert a.command() == "put the yellow cube onto the pink plate"
+assert a._done_question(1) == "Is the yellow cube resting on the pink plate as the bottom cube of the tower?"
+
 # 13. the only object is lost -> never "complete"; when it is seen on the table again it is taken up again
 def ans13(ids, n):
     out = {k: (k == "free" or k.startswith("keep")) for k in ids}
     out["here"] = n not in (1, 2)
+    out["fallen"] = n in (1, 2)
     for k in ids:
         if k.startswith("back"):
             out[k] = n >= 6
@@ -370,4 +398,96 @@ ap, a, fake = load({"move": [], "exclude": [], "box_side": "left"}, lambda ids, 
 sent = drive(a, D4C1, 4)
 print("16 d4c1:", a.demo, [x["c"] for x in a.items], sent[:1])
 assert a.demo == "d4" and [x["c"] for x in a.items] == ["towel"] and sent[0] == D4C1
+assert "everything it covered" in a._done_question(0) and "battery" not in a._done_question(0)
+# A cropped card must not exclude a fourth colour when the task explicitly
+# requires four and the full-image order agrees with the visible bars.
+explicit_four = D1.replace("the tape rolls", "all four tape rolls")
+ap, a, fake = load(P15, ans15, ["red", "black", "yellow"])
+drive(a, explicit_four, 3)
+assert [x["c"] for x in a.items] == ["red", "black", "yellow", "purple"] and "purple" not in a.exclude
+ap, a, fake = load(P15, ans15, ["black", "red", "yellow"])
+drive(a, explicit_four, 3)
+assert [x["c"] for x in a.items] == ["black", "red", "yellow"] and "purple" in a.exclude
+# Current D3: an odd final cube gets its own base and the first pair alone reopens.
+D3_PAIRS = "Read the colour card. Stack the cubes in pairs on the pink plate. Read exactly 3 colour bars."
+ap, a, fake = load({"present": ["red", "green", "blue"]}, lambda ids, n: {}, ["red", "green", "blue"])
+assert drive(a, D3_PAIRS, 1)[0] == "put the red cube on the left side of the pink plate"
+a.k = 1
+assert a.command() == "stack the green cube on top of the red cube"
+a.k = 2
+assert a.command() == "put the blue cube on the right side of the pink plate"
+for item in a.items:
+    item["status"] = "done"
+for _ in range(ap.CONFIRM):
+    a._apply({}, {"answers": {"keep1": False, "cur": True}})
+assert a.k == 1 and [item["status"] for item in a.items] == ["done", "todo", "done"]
+
+# Current D5: one fold per colour, a released-box confirmation and no colour guess for an unreadable card.
+D5_ONCE = "The towels start flat. Read the colour card. Fold each towel in half once, then put it in the brown box."
+ap, a, fake = load({}, lambda ids, n: {}, ["pink", "white"])
+assert drive(a, D5_ONCE, 1) == ["fold the pink towel in half once on the table"]
+assert [item["c"] for item in a.items] == ["pink fold1", "pink box", "white fold1", "white box"]
+a.items[0]["status"] = "done"
+a._next()
+assert a.command() == "put the folded pink towel fully inside the brown box"
+assert "no part hanging" in a._done_question(a.k)
+for _ in range(ap.CONFIRM):
+    a._apply({}, {"answers": {"undo0": True, "cur": True}})
+assert a.k == 0 and all(item["status"] == "todo" for item in a.items)
+ap, a, fake = load({}, lambda ids, n: {}, ["pink"])
+assert drive(a, D5_ONCE + " Read exactly 1 colour bar.", 1) == ["fold the pink towel in half once on the table"]
+assert len(a.items) == 2
+ap, a, fake = load({}, lambda ids, n: {}, [])
+assert drive(a, D5_ONCE, 2) == [ap.HOME] and not a.items
+
+# Original rigs: D3 C1 has no card, D3 C2 selects two colours on a four-bar card,
+# and D5 C3 has one towel with a visual preparation step.
+ap, a, fake = load({"present": ["red", "yellow"]}, lambda ids, n: {}, [])
+assert drive(a, "Stack the cubes in pairs on the pink plate. Follow this colour sequence: red, yellow.", 1) == [
+    "put the red cube on the center of the pink plate"]
+ap, a, fake = load({"present": ["red", "yellow", "green", "blue"]}, lambda ids, n: {},
+                   ["red", "yellow", "green", "blue"])
+intro = "Stack the cubes in pairs on the pink plate. Read exactly 4 colour bars."
+assert drive(a, intro + " Use only these cube colours: green, blue.", 1) == [
+    "put the green cube on the center of the pink plate"]
+assert a.exclude == ["red", "yellow"]
+with patch.dict(os.environ, {"AGENT_D3_PLATE_CHECK": "contained"}):
+    assert "anywhere inside its rim" in a._done_question(0)
+    assert a.command() == "put the green cube on the center of the pink plate"
+ap, a, fake = load({}, lambda ids, n: {}, ["white", "pink"])
+instructions = D5_ONCE + " Work only on the white towel. If the selected towel starts crumpled, spread it flat before the single fold."
+assert drive(a, instructions, 1) == ["spread the white towel flat on the table"]
+assert [item["c"] for item in a.items] == ["white spread", "white fold1", "white box"]
+
+with patch.dict(os.environ, {"AGENT_D5_CORNER_CHECK": "1"}):
+    ap, a, fake = load({}, lambda ids, n: {}, ["white", "pink"])
+    assert drive(a, D5_ONCE + " Work only on the white towel.", 1) == [
+        "grip the two near corners of the white towel and lift them together"]
+    assert [item["c"] for item in a.items] == ["white grip", "white fold1", "white box"]
+    assert "both corners off the table" in a._done_question(0)
+    a.items[0]["status"] = "done"
+    a._next()
+    assert a.command() == "fold the held edge of the white towel over the opposite edge and release it on the table"
+    for _ in range(ap.CONFIRM):
+        a._apply({}, {"answers": {"undo0": True}})
+    assert a.k == 0 and a.items[0]["status"] == "todo"
+
+with patch.dict(os.environ, {"AGENT_CONFIRM_HOLD": "1"}):
+    two_rolls = {"items": ["red", "black"], "present": ["red", "black"]}
+    def confirm_or_resume(ids, n):
+        return {k: k.startswith("keep") or (k == "cur" and n in (1, 3, 4)) for k in ids}
+
+    ap, a, fake = load(two_rolls, confirm_or_resume, ["red", "black"])
+    sent = drive(a, D1, 12)
+    assert sent[:5] == ["put the red tape roll into the brown box", "conformance check",
+                        "put the red tape roll into the brown box", "conformance check",
+                        "put the black tape roll into the brown box"], sent
+
+with patch.dict(os.environ, {"AGENT_VISUAL_ORDER": "1"}):
+    moves = [{"object": "playing-card box", "plate": "blue"}, {"object": "battery", "plate": "red"}]
+    ap, a, fake = load({"move": moves}, lambda ids, n: {}, [])
+    sent = drive(a, "Sort the playing-card box and the battery onto their matching plates.", 1)
+    assert sent == ["put the playing-card box onto the blue plate"], sent
+    assert [item["c"] for item in a.items] == ["playing-card box", "battery"]
+
 print("STRUCT OK")

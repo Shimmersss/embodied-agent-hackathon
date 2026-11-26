@@ -1,4 +1,4 @@
-"""A-board cases (organiser's 石大极客队 评测集, 2026-11-22) for D1-D4, 6 cases each, as X2Real scenes.
+"""X2Real case catalog for team development and public A-board practice.
 
 World frame: robot base at the origin facing +x; table top z = 0.75, table near edge x = 0.30.
 "Left" = +y (robot's left), "front" = near the robot (small x), "back" = far (large x).
@@ -9,11 +9,13 @@ Objects that must cross the table go through the hand-over spot HANDOVER (one ar
 the other picks it up), since the scenes put the container on the opposite side from the objects.
 
 Used by: gen_cases.py (scene/task YAML), shida_state_hook.py (trajectory log, referee disturbances, live
-score), score_case.py (offline score). Each case's `rubric` mirrors the organiser's scoring table.
+score), score_case.py (offline score). Practice profiles use internal point weights where the public summary
+does not publish per-case points.
 """
 from __future__ import annotations
 
 import math
+from copy import deepcopy
 
 TZ = 0.75
 HANDOVER = (0.34, 0.0)       # default hand-over spot; a case may override with "handover"
@@ -22,6 +24,11 @@ HANDOVER = (0.34, 0.0)       # default hand-over spot; a case may override with 
 Z = {"tape": 0.0105, "tape_purple": 0.013, "cube": 0.0135, "card_box": 0.0095, "battery": 0.0172, "tissue": 0.0105,
      "marker": 0.0125, "hand_towel": 0.0065, "plate": 0.002, "box": 0.0005, "bottle": 0.0005, "card": 0.0002}
 BOX_L, BOX_W, BOX_H = 0.25, 0.18, 0.075      # storage box, local x = L
+BOX_WALL = 0.004
+D5_SIZE, D5_GRID = (0.34, 0.72), (13, 27)   # short edge along x, long edge along y
+TEAM_DESIGN = "team_design_v2_original_scene"
+PUBLIC_A_D1_RETEST = "public_a_2026_11_26_d1_retest"
+PUBLIC_A_D5_RETEST = "public_a_2026_11_26_d5_retest"
 
 
 def _z(name):
@@ -73,6 +80,9 @@ CASES["d1c1"] = {
     "objects": {"box": D1_BOX, "tape_red": obj("shida_tape_red", 0.42, -0.16, name="tape_red")},
     "rubric": [(4, "lifted", "tape_red"), (6, "in_box", "tape_red")],
 }
+CASES["d1a"] = dict(CASES["d1c1"], ruleset=PUBLIC_A_D1_RETEST,
+                   instr="Put the tape roll entirely inside the brown box and release it below the rim.",
+                   rubric=[(4, "lifted", "tape_red"), (6, "tape_inside_box", "tape_red")])
 CASES["d1c2"] = {
     "instr": "Put only the purple tape roll into the brown box. Do not move the other rolls.",
     "objects": d1_scene(card="RKEP"),
@@ -183,7 +193,11 @@ CUBES = ["cube_red", "cube_yellow", "cube_green", "cube_blue"]
 PLATE_C = (0.42, -0.04)      # a little to the right: the right arm stacks on its own side
 CUBES_RIGHT = {"cube_red": (0.36, -0.15, 0.4), "cube_yellow": (0.46, -0.17, -0.3), "cube_green": (0.38, -0.25, 0.2),
                "cube_blue": (0.50, -0.27, 0.7)}
-D3_INSTR = "Stack the cubes on the pink plate in the colour order shown on the card: the top bar of the card is the bottom of the tower."
+C3 = dict(zip("RYGBO", CUBES + ["cube_orange"]))
+D3_INSTR = ("Stack the cubes in pairs on the pink plate from left to right "
+            "as seen by the robot. The first cube of each pair is the base and the second goes on top. Start a new "
+            "stack after two cubes. If one cube remains, place it at the next stack position. Leave each stack stable "
+            "for three seconds.")
 
 
 def d3_scene(cubes, plate=PLATE_C, card=None, extra=None):
@@ -196,48 +210,44 @@ def d3_scene(cubes, plate=PLATE_C, card=None, extra=None):
     return o
 
 
-CASES["d3c1"] = {
-    "instr": "Put the red cube onto the pink plate, then stack the yellow cube on top of it.",
-    "objects": d3_scene({k: CUBES_RIGHT[k] for k in ("cube_red", "cube_yellow")}),
-    "rubric": [(4, "stack_layer", "cube_red", 0), (6, "stack_layer", "cube_yellow", 1, "cube_red")],
-}
-CASES["d3c2"] = {
-    "instr": "Use only the green and blue cubes: put the green cube onto the pink plate and stack the blue cube on top of it. Do not move the other cubes.",
-    "objects": d3_scene(CUBES_RIGHT, card="RYGB"),
-    "rubric": [(3.5, "stack_layer", "cube_green", 0), (4.5, "stack_layer", "cube_blue", 1, "cube_green"),
-               (2, "unmoved", ["cube_red", "cube_yellow"])],
-}
-CASES["d3c3"] = {
-    "instr": D3_INSTR, "objects": d3_scene(CUBES_RIGHT, card="RYGB"),
-    "rubric": [(2, "stack_layer", "cube_red", 0), (2.25, "stack_layer", "cube_yellow", 1, "cube_red"),
-               (2.25, "stack_layer", "cube_green", 2, "cube_yellow"), (2.25, "stack_layer", "cube_blue", 3, "cube_green"),
-               (1.25, "stack_order", CUBES)],
-}
-_ord4 = ["cube_blue", "cube_green", "cube_yellow", "cube_red"]
-CASES["d3c4"] = {
-    "instr": D3_INSTR,
-    "objects": d3_scene({"cube_blue": (0.35, 0.15, 0.0), "cube_green": (0.35, 0.1756, 0.0),        # touching pairs
-                         "cube_yellow": (0.37, 0.26, 0.0), "cube_red": (0.3956, 0.26, 0.0)},
-                        plate=(PLATE_C[0] + 0.03, PLATE_C[1] - 0.03), card="BGYR"),
-    "rubric": [(2, "stack_layer", "cube_blue", 0), (2.25, "stack_layer", "cube_green", 1, "cube_blue"),
-               (2.25, "stack_layer", "cube_yellow", 2, "cube_green"), (2.25, "stack_layer", "cube_red", 3, "cube_yellow"),
-               (1.25, "stack_order", _ord4)],
-}
-CASES["d3c5"] = {
-    "instr": D3_INSTR, "objects": d3_scene(CUBES_RIGHT, card="RYGB"),
-    "disturb": {"kind": "unstack_top", "order": CUBES, "after_layers": 3},
-    "rubric": [(4.5, "layers_before_disturb", 3), (2.5, "stack_layer", "cube_green", 2, "cube_yellow"),
-               (2.5, "stack_layer", "cube_blue", 3, "cube_green"), (0.5, "stack_order", CUBES)],
-}
-_ord6 = ["cube_yellow", "cube_red", "cube_blue", "cube_green"]
-CASES["d3c6"] = {
-    "instr": D3_INSTR + " Do not use any cube whose colour is not on the card.",
-    "objects": d3_scene(dict(CUBES_RIGHT, cube_orange=(0.33, -0.21, 0.5)), card="YRBG"),
-    "dark": True,
-    "rubric": [(1.5, "stack_layer", "cube_yellow", 0), (2, "stack_layer", "cube_red", 1, "cube_yellow"),
-               (2, "stack_layer", "cube_blue", 2, "cube_red"), (2, "stack_layer", "cube_green", 3, "cube_blue"),
-               (2.5, "not_on_plate", "cube_orange", "plate_pink")],
-}
+def d3_case(card, cubes, *, plate=PLATE_C, dark=False, exclude="", recover=False, selected=None):
+    order = [C3[c] for c in (selected or card)]
+    if card:
+        instr = f"{D3_INSTR} Read the colour card from top to bottom. Read exactly {len(card)} colour bars."
+        if selected:
+            colours = ", ".join(cube.removeprefix("cube_") for cube in order)
+            instr += f" Use only these cube colours: {colours}."
+        elif exclude:
+            instr += " Do not move any cube whose colour is not on the card."
+    else:
+        colours = ", ".join(cube.removeprefix("cube_") for cube in order)
+        instr = f"{D3_INSTR} Follow this colour sequence: {colours}."
+    if recover:
+        instr += " If the top cube is removed from the first stack, restore that stack before continuing."
+    other = [C3[c] for c in exclude]
+    completion = (2, "cube_pair_recovered") if recover else (2, "cube_pair_order") if len(order) > 2 else None
+    reserved = (completion[0] if completion else 0) + (2 if other else 0)
+    points = round((10 - reserved) / len(order), 3)
+    weights = [points] * (len(order) - 1) + [round(10 - reserved - points * (len(order) - 1), 3)]
+    rubric = [(weight, "cube_pair_slot", cube) for weight, cube in zip(weights, order)]
+    if completion:
+        rubric.append(completion)
+    if other:
+        rubric.append((2, "unmoved", other))
+    return {"ruleset": TEAM_DESIGN, "instr": instr, "objects": d3_scene(cubes, plate=plate, card=card),
+            "cube_order": order, "dark": dark, "disturb": {"kind": "unstack_pair_top"} if recover else None,
+            "rubric": rubric}
+
+
+CASES["d3c1"] = d3_case(None, {C3[c]: CUBES_RIGHT[C3[c]] for c in "RY"}, selected="RY")
+CASES["d3c2"] = d3_case("RYGB", CUBES_RIGHT, exclude="RY", selected="GB")
+CASES["d3c3"] = d3_case("RYGB", CUBES_RIGHT)
+CASES["d3c4"] = d3_case(
+    "BGYR", {"cube_blue": (0.35, 0.15, 0.0), "cube_green": (0.35, 0.1756, 0.0),
+             "cube_yellow": (0.37, 0.26, 0.0), "cube_red": (0.3956, 0.26, 0.0)}, plate=(0.45, -0.07))
+CASES["d3c5"] = d3_case("RYGB", CUBES_RIGHT, recover=True)
+CASES["d3c6"] = d3_case("YRBG", dict(CUBES_RIGHT, cube_orange=(0.33, -0.21, 0.5)), dark=True, exclude="O")
+CASES["d3"] = deepcopy(CASES["d3c3"])
 
 # ------------------------------------------------------------------------------------------------ D4
 D4_ITEMS = ["battery", "tissue", "card_box", "tape_red"]
@@ -289,8 +299,8 @@ CASES["d4c4"] = {
 }
 CASES["d4c5"] = {
     "instr": D4_INSTR_ALL, "objects": d4_scene(ROW_L),
-    "disturb": {"kind": "recover_towel", "shift_x": 0.06},
-    "rubric": [(2.5, "towel_clear_before_disturb", D4_ITEMS), (2, "towel_clear_side", D4_ITEMS), (5.5, "in_box_each", D4_ITEMS)],
+    "disturb": {"kind": "recover_towel", "shift_x": 0.06, "shift_y": -0.22},
+    "rubric": [(2.5, "towel_clear_before_disturb", D4_ITEMS), (2, "towel_recovered", D4_ITEMS), (5.5, "in_box_each", D4_ITEMS)],
 }
 CASES["d4c6"] = {
     "instr": D4_INSTR_ALL + " Do not move the small hand towel.",
@@ -299,73 +309,81 @@ CASES["d4c6"] = {
     "rubric": [(3.5, "towel_clear_side", D4_ITEMS), (5, "in_box_each", D4_ITEMS), (1.5, "unmoved", ["hand_towel"])],
 }
 
-# ------------------------------------------------------------------------------------------------ D5 (simplified)
-# The organiser's D5: crumpled towels -> spread flat -> fold in half twice -> into the box, several towels in the order
-# of a colour card (we have not read the full D5 case table). Simplified here with ONE towel (the D4 FEM towel,
-# 0.30 x 0.40 m, within the organiser's 400 x 300 mm advice) and the D4 towel grasp assist; folds are judged from the
-# corners with the organiser's 30 mm tolerance (shida_score.towel_folds). Several towels / the card come later.
-TOWEL_D5 = (0.46, 0.0)        # as near as the table edge allows (x 0.31-0.61): the far edge is at the reach limit
+# D5 preserves the previously prepared simulator geometry and initialization.
+TOWEL_D5 = (0.46, 0.0)
+D5_INSTR = ("Read the colour card from top to bottom. Fold each selected towel in half once on the table, then put it "
+            "entirely into the brown box and release it before touching the next towel. The cloth may bend naturally "
+            "against the box walls. Read exactly 2 colour bars.")
+D5_COLOURS = {"towel": "white", "towel2": "pink"}
 
 
-def d5_scene(towel="shida_towel", box=True):
-    o = {"box": D4_BOX} if box else {}
-    o["towel"] = obj(towel, TOWEL_D5[0], TOWEL_D5[1], 0.0, z=TZ + 0.05, name="card")
-    return o
+def d5_scene(crumpled=False):
+    towel = obj("shida_towel", *TOWEL_D5, z=TZ + 0.05)
+    if crumpled:
+        towel["shape"] = "drop"
+    return {"box": D4_BOX, "card": obj("shida_card_oWN", 0.66, 0.24, name="card"), "towel": towel}
 
 
-CASES["d5c1"] = {
-    "instr": "Fold the towel in half twice.",
-    "objects": d5_scene(box=False),
-    "rubric": [(5, "towel_fold1", None), (5, "towel_fold2", None)],
-}
-CASES["d5c2"] = {
-    "instr": "Fold the towel in half twice, then put the folded towel into the brown box.",
-    "objects": d5_scene(),
-    "rubric": [(3, "towel_fold1", None), (3, "towel_fold2", None), (4, "towel_folded_in_box", None)],
-}
-CASES["d5c3"] = {      # not flat at the start: one corner folded back (the D4 c4 towel)
-    "instr": "Spread the towel flat, fold it in half twice, then put the folded towel into the brown box.",
-    "objects": d5_scene(towel="shida_towel_folded"),
-    "rubric": [(2, "towel_spread", None), (2.5, "towel_fold1", None), (2.5, "towel_fold2", None),
-               (3, "towel_folded_in_box", None)],
-}
-
-# ------------------------------------------------------------------------------------------------ D5 two towels
-# The team's D5 (submission/demos_submission.md): a white and a pink towel (photos/towel_white.jpg, towel_pink.jpg),
-# both crumpled, a brown box and a colour card (top to bottom = the order the towels are handled). Each towel: spread
-# flat, fold in half twice, into the box. Both 0.30 x 0.40 m (the organiser's size advice). "Crumpled" = pinched at
-# the centre, lifted and dropped at the start (shida_case_runtime._towel_drop): an irregular heap. The card as the team printed it: two halves that
-# fill the sheet, the white one with a thin black frame (added 2026-11-25 after the white bar could not be read).
-# The A-board case table for D5 is not in our docs: these are our own cases.
-D5_INSTR = ("Following the colour card from top to bottom, take the towels one at a time: spread the towel flat, fold "
-            "it in half twice, then put it into the brown box.")
+def d5_two(card):
+    return {"box": D4_BOX, "card": obj(f"shida_card_o{card}", 0.66, 0.24, name="card"),
+            "towel": dict(obj("shida_towel", *TOWEL_D5, z=TZ + 0.05), shape="drop"),
+            "towel2": dict(obj("shida_towel_pink", 0.46, -0.26, z=TZ + 0.09), shape="drop")}
 
 
-def d5_two(card, white, pink):
-    return {"box": D4_BOX,
-            "card": obj(f"shida_card_o{card}", 0.66, 0.24, name="card"),    # 10 x 14.4 cm, beside the box
-            "towel": dict(obj("shida_towel", white[0], white[1], 0.0, z=TZ + 0.05, name="card"), shape="drop"),
-            # spawned flat, 4 cm above the white one (their flat outlines overlap); both are laid out as piles at step 1
-            "towel2": dict(obj("shida_towel_pink", pink[0], pink[1], 0.0, z=TZ + 0.09, name="card"), shape="drop")}
+def d5_case(objects, order, *, dark=False, recover=False, keep_towel=None, bag=False):
+    instr = D5_INSTR
+    if len(order) == 1:
+        instr += f" Work only on the {D5_COLOURS[order[0]]} towel."
+    if any(objects[key].get("shape") == "drop" for key in order):
+        instr += " If the selected towel starts crumpled, spread it flat before the single fold."
+    disturb = {"kind": "open_towel_fold", "key": order[0]} if recover else None
+    if recover:
+        instr += " If the folded towel is opened before placement, restore its single fold before putting it in the box."
+    bonus = []
+    if len(order) > 1:
+        bonus.append((2, "towel_release_order"))
+    if recover:
+        bonus.append((2, "towel_single_refold", order[0]))
+    if keep_towel:
+        instr += f" Leave the {D5_COLOURS[keep_towel]} towel untouched."
+        bonus.append((2, "towel_unmoved", keep_towel))
+    if bag:
+        instr += " Do not move the plastic bag."
+        bonus.append((2, "unmoved", ["plastic_bag"]))
+    share = (10 - sum(r[0] for r in bonus)) / len(order)
+    rubric = [(share * fraction, kind, key) for key in order
+              for fraction, kind in ((0.4, "towel_single_fold"), (0.6, "towel_single_stored"))]
+    return {"ruleset": TEAM_DESIGN, "instr": instr, "objects": objects, "towel_order": order,
+            "dark": dark, "disturb": disturb, "rubric": rubric + bonus}
 
 
-def d5_two_rubric(first, second):
-    r = []
-    for k in (first, second):
-        r += [(1, "towel_spread", k), (1, "towel_fold1", k), (1.5, "towel_fold2", k), (1.5, "towel_folded_in_box", k)]
-    return r
+CASES["d5c1"] = d5_case(d5_scene(), ["towel"])
+CASES["d5c2"] = d5_case({**d5_scene(), "towel2": obj("shida_towel_pink", 0.46, -0.43, z=TZ + 0.05)},
+                       ["towel2"], keep_towel="towel")
+CASES["d5c3"] = d5_case(d5_scene(crumpled=True), ["towel"])
+_d5_four = d5_two("WN")
+# Spawn the towels separately, then move the crumpled pink towel into the original near position.
+_d5_four["towel2"] = dict(obj("shida_towel_pink", 0.46, -0.43, z=TZ + 0.05),
+                        shape="drop", shape_center=(0.46, -0.26))
+CASES["d5c4"] = d5_case(_d5_four, ["towel", "towel2"])
+CASES["d5c5"] = d5_case(d5_scene(crumpled=True), ["towel"], recover=True)
+CASES["d5c6"] = d5_case({**d5_scene(crumpled=True),
+                       "plastic_bag": obj("shida_plastic_bag", 0.46, -0.285, z=TZ + 0.024)},
+                       ["towel"], dark=True, bag=True)
+CASES["d5t1"] = d5_case(d5_two("WN"), ["towel", "towel2"])
+CASES["d5t2"] = d5_case(d5_two("NW"), ["towel2", "towel"])
+CASES["d5"] = deepcopy(CASES["d5c4"])
 
-
-CASES["d5t1"] = {      # order white, pink; the white towel lies in the middle, the pink one to the right
-    "instr": D5_INSTR,
-    "objects": d5_two("WN", white=(0.46, 0.0), pink=(0.46, -0.26)),
-    "rubric": d5_two_rubric("towel", "towel2"),
-}
-CASES["d5t2"] = {      # order pink, white: the first towel is the one at the side
-    "instr": D5_INSTR,
-    "objects": d5_two("NW", white=(0.46, 0.0), pink=(0.46, -0.26)),
-    "rubric": d5_two_rubric("towel2", "towel"),
-}
+# The public A-board note specifies two flat 400 × 300 mm towels and the existing
+# box, without publishing a case layout. These placements keep both flat sheets
+# on the table and their front edges accessible without overlapping the box.
+CASES["d5a"] = d5_case({
+    "box": obj("shida_storage_box", 0.44, 0.425, name="box"),
+    "card": obj("shida_card_oWN", 0.80, 0.0, name="card"),
+    "towel": obj("shida_towel", 0.53, 0.168, math.pi / 2, z=TZ + 0.035),
+    "towel2": obj("shida_towel_pink", 0.53, -0.168, math.pi / 2, z=TZ + 0.035),
+}, ["towel", "towel2"])
+CASES["d5a"]["ruleset"] = PUBLIC_A_D5_RETEST
 
 
 # ------------------------------------------------------------------------------------------------ B-board-like variants
@@ -376,16 +394,8 @@ CASES["d5t2"] = {      # order pink, white: the first towel is the one at the si
 D1_INSTR_ORDER_ANY = "Put all the tape rolls into the brown box in the colour order shown on the card, from top to bottom."
 D1_BOX_RIGHT = obj("shida_storage_box", 0.45, -0.18, math.pi / 2, name="box")
 T = {"R": "tape_red", "K": "tape_black", "E": "tape_dirty_yellow", "P": "tape_purple", "O": "tape_orange"}
-C3 = {"R": "cube_red", "Y": "cube_yellow", "G": "cube_green", "B": "cube_blue", "O": "cube_orange"}
-
-
 def _tapes(order):
     return [T[c] for c in order]
-
-
-def _layers(order, pts):
-    seq = [C3[c] for c in order]
-    return [(p, "stack_layer", c, k) + ((seq[k - 1],) if k else ()) for k, (c, p) in enumerate(zip(seq, pts))]
 
 
 CASES["d1b3"] = {      # c3 type, mirrored: box on the right, rolls on the left, new card order
@@ -422,35 +432,104 @@ CASES["d1b6"] = {      # c6 type: purple AND orange are not on the card; orange 
     "rubric": [(6, "in_box_each", _tapes("RKE")), (1, "order_into_box", _tapes("RKE")),
                (1.5, "not_in_box", "tape_orange"), (1.5, "not_in_box", "tape_purple")],
 }
-CASES["d3b3"] = {      # c3 type, mirrored: plate left of centre, cubes on the left, card on the right
-    "instr": D3_INSTR,
-    "objects": d3_scene({"cube_red": (0.36, 0.15, 0.4), "cube_yellow": (0.46, 0.17, -0.3), "cube_green": (0.38, 0.25, 0.2),
-                         "cube_blue": (0.50, 0.27, 0.7)}, plate=(0.42, 0.04), card="GBRY"),
-    "card_pos": (0.60, -0.20),
-    "rubric": _layers("GBRY", (2, 2.5, 2.5, 2)) + [(1, "stack_order", [C3[c] for c in "GBRY"])],
-}
-CASES["d3b4"] = {      # c4 type with three cubes touching each other, plate shifted right and back
-    "instr": D3_INSTR,
-    "objects": d3_scene({"cube_yellow": (0.35, 0.14, 0.0), "cube_blue": (0.35, 0.1656, 0.0), "cube_green": (0.3756, 0.14, 0.0)},
-                        plate=(0.45, -0.08), card="YBG"),
-    "rubric": _layers("YBG", (3, 3.5, 3.5)),
-}
-CASES["d3b5"] = {      # c5 type: the referee takes the top cube off after TWO layers (A board: three)
-    "instr": D3_INSTR,
-    "objects": d3_scene({"cube_blue": (0.36, -0.15, 0.4), "cube_red": (0.46, -0.17, -0.3), "cube_green": (0.38, -0.25, 0.2),
-                         "cube_yellow": (0.50, -0.27, 0.7)}, card="BRGY"),
-    "disturb": {"kind": "unstack_top", "order": [C3[c] for c in "BRGY"], "after_layers": 2},
-    "rubric": [(3.5, "layers_before_disturb", 2)] + _layers("BRGY", (0, 2.5, 2, 1.5))[1:] +
-              [(0.5, "stack_order", [C3[c] for c in "BRGY"])],
-}
-CASES["d3b6"] = {      # c6 type: card has three colours; yellow and orange are both off the card; dark mat
-    "instr": D3_INSTR + " Do not use any cube whose colour is not on the card.",
-    "objects": d3_scene(dict(CUBES_RIGHT, cube_orange=(0.44, -0.25, 0.5)), card="RGB"),
-    "dark": True,
-    "rubric": _layers("RGB", (2, 2.5, 2.5)) + [(1.5, "not_on_plate", "cube_orange", "plate_pink"),
-                                               (1.5, "not_on_plate", "cube_yellow", "plate_pink")],
-}
+CASES["d3b3"] = d3_case("GBRY", {k: (x, -y, yaw) for k, (x, y, yaw) in CUBES_RIGHT.items()}, plate=(0.42, 0.04))
+CASES["d3b3"]["card_pos"] = (0.60, -0.20)
+CASES["d3b4"] = d3_case("YBG", {"cube_yellow": (0.35, 0.14, 0.0), "cube_blue": (0.35, 0.1656, 0.0),
+                               "cube_green": (0.3756, 0.14, 0.0)}, plate=(0.45, -0.08))
+CASES["d3b5"] = d3_case(
+    "BRGY", {"cube_blue": (0.36, -0.15, 0.4), "cube_red": (0.46, -0.17, -0.3),
+             "cube_green": (0.38, -0.25, 0.2), "cube_yellow": (0.50, -0.27, 0.7)}, recover=True)
+CASES["d3b6"] = d3_case("RGB", dict(CUBES_RIGHT, cube_orange=(0.44, -0.25, 0.5)), dark=True, exclude="OY")
 VARIANT_CARDS = ["EPRK", "PEK", "PRE", "RKE", "GBRY", "YBG", "BRGY", "RGB"]
+
+# ------------------------------------------------------------------------------------------------ Optimised layouts (d*o*, d1u*)
+# Designed so every prop starts unoccluded by the resting arms (HOME ~(0.349, +-0.266)), inside the sweet spot
+# x in [0.36, 0.50], well spaced (>= 8-10 cm), and aligned with its target container when rules permit.
+OPT_D1_BOX = obj("shida_storage_box", 0.44, 0.11, math.pi / 2, name="box")
+OPT_D1_TAPES = {"tape_red": (0.37, -0.08), "tape_black": (0.48, -0.09), "tape_dirty_yellow": (0.38, -0.20),
+                "tape_purple": (0.49, -0.21)}
+
+
+def _upright_tapes(tapes_dict, yaw=0.0):
+    return {k: obj(f"shida_{k}", x, y, z=TZ + 0.046, rpy=(0.0, math.pi / 2, yaw), name=k)
+            for k, (x, y) in tapes_dict.items()}
+
+
+for _i in range(1, 7):
+    _base = CASES[f"d1c{_i}"]
+    if _i == 1:
+        _objs = {"box": OPT_D1_BOX, "tape_red": obj("shida_tape_red", 0.40, -0.10, name="tape_red")}
+        _uobjs = {"box": OPT_D1_BOX, **_upright_tapes({"tape_red": (0.40, -0.10)})}
+    elif _i == 4:
+        _b4o = rot((0.45, -0.13), 0.04, 0.0, 0)
+        _objs = d1_scene(card="PREK", box=obj("shida_storage_box", _b4o[0], _b4o[1], math.pi / 2 + math.radians(20), name="box"),
+                         tapes={"tape_purple": (0.37, 0.11), "tape_black": (0.47, 0.16)},
+                         extra={"tape_red": obj("shida_tape_red", 0.37, 0.11, z=TZ + 0.026 + 0.0105),
+                                "tape_dirty_yellow": obj("shida_tape_dirty_yellow", 0.47, 0.16, z=TZ + 0.021 + 0.0105)})
+        _uobjs = dict(_objs)  # stacked pairs remain flat
+    else:
+        _card = "KPRE" if _i == 6 else "RKEP"
+        _extra = {"tape_orange": obj("shida_tape_orange", 0.55, -0.14, name="tape_orange")} if _i == 6 else None
+        _objs = d1_scene(card=_card, box=OPT_D1_BOX, tapes=OPT_D1_TAPES, extra=_extra)
+        _uextra = _upright_tapes({"tape_orange": (0.55, -0.14)}) if _i == 6 else None
+        _uobjs = {"box": OPT_D1_BOX, **_upright_tapes(OPT_D1_TAPES),
+                  "card": obj(f"shida_card_o{_card}", 0.58, -0.04, name="card"), **(_uextra or {})}
+    CASES[f"d1o{_i}"] = {**_base, "objects": _objs, **({"card_pos": (0.58, -0.04)} if _i != 4 and _i != 1 else {"card_pos": (0.58, 0.05)} if _i == 4 else {})}
+    CASES[f"d1u{_i}"] = {**_base, "objects": _uobjs, **({"card_pos": (0.58, -0.04)} if _i != 4 and _i != 1 else {"card_pos": (0.58, 0.05)} if _i == 4 else {})}
+
+OPT_PLATES = {"plate_blue": (0.49, 0.18), "plate_red": (0.49, 0.00), "plate_yellow": (0.49, -0.18)}
+OPT_D2_ITEMS = {"card_box": (0.36, 0.14, math.pi / 2), "bottle": (0.40, 0.24, 0.0),
+                "battery": (0.37, -0.02, 0.0), "tissue": (0.37, -0.17, math.pi / 2)}
+for _i in range(1, 7):
+    _base = CASES[f"d2c{_i}"]
+    if _i == 1:
+        _objs = d2_scene(items={"card_box": (0.36, 0.16, math.pi / 2)}, plates=OPT_PLATES)
+    elif _i == 4:
+        _objs = dict(_base["objects"])
+    elif _i == 6:
+        _objs = d2_scene(items=dict(OPT_D2_ITEMS, tissue=(0.37, -0.16, math.pi / 2)), plates=OPT_PLATES,
+                         extra={"marker": obj("shida_marker", 0.34, -0.25, 0.0, name="marker")})
+    else:
+        _objs = d2_scene(items=OPT_D2_ITEMS, plates=OPT_PLATES)
+    CASES[f"d2o{_i}"] = {**_base, "objects": _objs}
+
+OPT_D3_PLATE = (0.43, 0.02)
+OPT_D3_CUBES = {"cube_red": (0.37, -0.11, 0.0), "cube_yellow": (0.45, -0.12, 0.0),
+                "cube_green": (0.38, -0.20, 0.0), "cube_blue": (0.46, -0.21, 0.0)}
+for _i in range(1, 7):
+    _base = CASES[f"d3c{_i}"]
+    if _i == 1:
+        _objs = d3_scene({k: OPT_D3_CUBES[k] for k in ("cube_red", "cube_yellow")}, plate=OPT_D3_PLATE)
+    elif _i == 4:
+        _objs = d3_scene({"cube_blue": (0.36, 0.13, 0.0), "cube_green": (0.36, 0.1556, 0.0),
+                          "cube_yellow": (0.42, 0.20, 0.0), "cube_red": (0.4456, 0.20, 0.0)},
+                         plate=(0.45, -0.05), card="BGYR")
+    else:
+        _card = "YRBG" if _i == 6 else "RYGB"
+        _extra = {"cube_orange": obj("shida_cube_orange", 0.53, -0.16, 0.0, name="cube_orange")} if _i == 6 else None
+        _objs = d3_scene(OPT_D3_CUBES, plate=OPT_D3_PLATE, card=_card, extra=_extra)
+    CASES[f"d3o{_i}"] = {**_base, "objects": _objs, **({"card_pos": (0.58, 0.16)} if _i != 1 else {})}
+
+OPT_D4_BOX = obj("shida_storage_box", 0.44, 0.30, 0.0, name="box")
+OPT_D4_ROW = {"tissue": (0.39, -0.09, math.pi / 2), "battery": (0.40, -0.03, 0.0),
+              "card_box": (0.39, 0.04, 0.0), "tape_red": (0.40, 0.11, 0.0)}
+for _i in range(1, 7):
+    _base = CASES[f"d4c{_i}"]
+    if _i == 1:
+        _objs = d4_scene({"card_box": (0.40, 0.0, math.pi / 2)}, box=OPT_D4_BOX)
+    elif _i == 4:
+        _objs = dict(_base["objects"])
+    elif _i == 6:
+        _objs = d4_scene(OPT_D4_ROW, box=OPT_D4_BOX, extra={"hand_towel": obj("shida_hand_towel", 0.65, 0.28, 0.0, name="hand_towel")})
+    else:
+        _objs = d4_scene(OPT_D4_ROW, box=OPT_D4_BOX)
+    CASES[f"d4o{_i}"] = {**_base, "objects": _objs}
+
+CASES["d5o1"] = d5_case(
+    {"box": OPT_D4_BOX, "card": obj("shida_card_oWN", 0.63, 0.24, name="card"),
+     "towel": dict(obj("shida_towel", 0.44, 0.03, z=TZ + 0.05), shape="drop"),
+     "towel2": dict(obj("shida_towel_pink", 0.44, -0.21, z=TZ + 0.09), shape="drop")},
+    ["towel", "towel2"])
 
 for _k, _c in CASES.items():
     _c["demo"] = _k[:2]

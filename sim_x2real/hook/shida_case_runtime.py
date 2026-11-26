@@ -5,7 +5,7 @@
     while the grippers are away from the objects being handled),
   * scores the case live (shida_score) into SHIDA_SCORE_FILE,
   * sets DONE (read by shida_terms.case_done to end the episode) when the score is full and both arms are
-    back home, or when the agent declares it has finished (SHIDA_AGENT_DONE_FILE exists).
+  back home, when the agent declares it has finished, or when a configured budget runs out.
 Never sends anything to the policy: the agent only sees camera images.
 """
 from __future__ import annotations
@@ -28,6 +28,10 @@ AGENT_DONE = os.environ.get("SHIDA_AGENT_DONE_FILE", "/home/chase/LZX/shida/stat
 # robot-time cap (2026-11-24): end the episode after this many policy requests (1 request = 32 steps = 1.07 s of
 # robot time), so a run's budget does not depend on how fast the GPU steps the sim (0 = no cap; wall timeout only)
 MAX_FRAMES = int(os.environ.get("SHIDA_MAX_FRAMES", "0"))
+# Historical comparisons start at the first observation. Competition practice
+# can instead start at the first measured arm movement.
+MAX_WALL_S = float(os.environ.get("SHIDA_MAX_WALL_S", "0"))
+WALL_START_ON_MOTION = os.environ.get("SHIDA_WALL_CLOCK_START") == "motion"
 # Gripper force cap, SHIDA_GRIP_EFFORT=<N m> (off by default). Tried on 2026-11-25 because objects "lifted" by WALLX
 # fell out of a closed gripper; a scripted centred grasp (oracle d3c1) holds the cube at 200 (asset default), 20 and
 # 5 N m alike, tip gap 2.78 cm = cube width, no penetration. So the sim gripper is fine: those objects were never
@@ -54,10 +58,18 @@ def _frame(world: dict) -> dict:
             tips[arm] = _r((np.asarray(a) + np.asarray(c)) / 2)
             fingers[arm] = round(float(np.linalg.norm(np.asarray(a) - np.asarray(c))), 4)   # tip-to-tip gap (m)
     home = {}
+    lift = world.get("lift_link")
+    if lift:
+        lift_pos = np.asarray(lift["pos"])
+        axis, scalar = np.asarray(lift["quat_xyzw"][:3]), lift["quat_xyzw"][3]
     for arm in ("left", "right"):
         g, ref = world.get(f"{arm}_arm_gripper_base_link"), world.get(f"_{arm}_ee_ref")
-        if g and ref:
-            home[arm] = round(float(np.linalg.norm(np.asarray(g["pos"]) - np.asarray(ref["pos"]))), 4)
+        if g and ref and lift:
+            # The reference is relative to lift_link, while the measured gripper pose is in world coordinates.
+            local = np.asarray(ref["pos"])
+            cross = 2 * np.cross(axis, local)
+            home_world = lift_pos + local + scalar * cross + np.cross(axis, cross)
+            home[arm] = round(float(np.linalg.norm(np.asarray(g["pos"]) - home_world)), 4)
     objs = {k: _r(v["pos"] + v["quat_xyzw"]) for k, v in world.get("objects", {}).items()
             if not k.startswith("table")}
     towel = world.get("deformables", {}).get("towel", {}).get("nodes")
@@ -91,6 +103,51 @@ def _teleport(env, name, pos, quat):
     o.write_root_velocity_to_sim_index(root_velocity=torch.zeros((1, 6), dtype=torch.float32, device=dev), env_ids=ids)
 
 
+def _open_fold(nodes, single_fold=False):
+    dims = shida_score.towel_grid(nodes)
+    if dims is None:
+        return None
+    fold_x, fold_y = (shida_score.d5_fold_axes(nodes) if single_fold or dims == shida_cases.D5_GRID
+                      else shida_score.towel_fold_axes(nodes))
+    if fold_x == fold_y:
+        return None
+    nx, ny = dims
+    grid = nodes.reshape(ny, nx, 3).copy()
+    if fold_x:
+        grid = grid.transpose(1, 0, 2)
+    split = len(grid) // 2
+    lower, upper = grid[:split], grid[-split:]
+    layer = lower if lower[..., 2].mean() > upper[..., 2].mean() else upper
+    crease = grid[(len(grid) - 1) // 2:split + 1].mean(axis=0)
+    axis = crease[-1] - crease[0]
+    length = np.linalg.norm(axis)
+    if length < 0.10:
+        return None
+    axis /= length
+    origin = crease.mean(axis=0)
+    offsets = layer - origin
+    cross = np.cross(axis, offsets)
+    angle = math.copysign(math.radians(110), cross[..., 2].mean())
+    layer[:] = (origin + offsets * math.cos(angle) + cross * math.sin(angle)
+                + (offsets @ axis)[..., None] * axis * (1 - math.cos(angle)))
+    layer[..., 2] = np.maximum(layer[..., 2], shida_cases.TZ + 0.002)
+    if fold_x:
+        grid = grid.transpose(1, 0, 2)
+    return grid.reshape(-1, 3)
+
+
+def _write_towel(env, nodes, key="towel"):
+    import torch
+
+    towel = env.unwrapped.scene[key]
+    positions = towel.data.nodal_pos_w
+    positions = positions.torch if hasattr(positions, "torch") else positions
+    pos = torch.as_tensor(nodes[None], dtype=positions.dtype, device=positions.device).contiguous()
+    ids = torch.tensor([0], dtype=torch.int32, device=pos.device)
+    towel.write_nodal_pos_to_sim_index(pos, env_ids=ids)
+    towel.write_nodal_velocity_to_sim_index(torch.zeros_like(pos), env_ids=ids)
+
+
 def _referee(env, F):
     dis = CASE.get("disturb")
     if not dis or STATE["disturbed"] or len(F) <= shida_score.SETTLE + 2:
@@ -120,11 +177,27 @@ def _referee(env, F):
                         continue
                     if np.linalg.norm(np.asarray(v[:2]) - np.asarray(src[:2])) < 0.09 and v[2] > src[2] + 0.002:
                         moves.append((n, _r(np.asarray(v[:2]) + delta) + [v[2] + 0.003], v[3:]))
+            for n, pos, _ in moves:
+                if n == "bottle" and shida_score.upright(fr, n):
+                    # Its base can clear the gripper while the neck at the swap destination intersects it.
+                    top = pos[:2] + [pos[2] + 0.145]
+                    mid = pos[:2] + [pos[2] + 0.075]
+                    if not _tips_far(fr, [top, mid], 0.10):
+                        return None
             _teleport(env, pa_n, pb[:3], pa[3:])
             _teleport(env, pb_n, pa[:3], pb[3:])
             for n, pos, q in moves:
                 _teleport(env, n, pos, q)
             return {"kind": kind, "moved": [m[0] for m in moves]}
+    elif kind == "unstack_pair_top":
+        seq = CASE["cube_order"]
+        base, top = seq[:2]
+        if (all(shida_score.pair_stable(F, seq, i) for i in (0, 1))
+                and _tips_far(fr, [fr["objs"][base], fr["objs"][top]], 0.10)):
+            init = F[shida_score.SETTLE]["objs"][top]
+            if _tips_far(fr, [init], 0.10):
+                _teleport(env, top, init[:3], init[3:])
+                return {"kind": kind, "cube": top}
     elif kind == "unstack_top":                  # D3-5: after n layers (A board: 3), the referee puts the top cube back on the table
         seq, n = dis["order"], dis.get("after_layers", 3)
         if all(shida_score.layer_ok(fr, c, k, seq[k - 1] if k else None) for k, c in enumerate(seq[:n])) \
@@ -132,23 +205,42 @@ def _referee(env, F):
             init = F[shida_score.SETTLE]["objs"][seq[n - 1]]
             _teleport(env, seq[n - 1], init[:3], init[3:])
             return {"kind": kind, "cube": seq[n - 1]}
+    elif kind == "open_towel_fold":
+        key = dis.get("key", "towel")
+        def folded(f):
+            if CASE.get("towel_order"):
+                return shida_score.d5_folded(f, key)
+            return shida_score.towel_folds(f, key=key) == 1
+        if set(fr["tips"]) != {"left", "right"} or not all(folded(f) for f in F[-2:]):
+            return None
+        nodes = np.asarray(fr[key], dtype=float)
+        if not _tips_far(fr, nodes, 0.10):
+            return None
+        opened = _open_fold(nodes, single_fold=bool(CASE.get("towel_order")))
+        if opened is not None and _tips_far(fr, opened, 0.10):
+            _write_towel(env, opened, key)
+            return {"kind": kind, "towel": key}
     elif kind == "recover_towel":                # D4-5: after the towel is off and the grippers left, cover half the items again
         items = [n for n in CASE["objects"] if n not in ("box", "towel", "card", "hand_towel")]
         nodes = np.asarray(fr["towel"] or [], dtype=float).reshape(-1, 3)
         arms_home = fr["home"] and all(v < 0.06 for v in fr["home"].values())
-        if len(nodes) and not shida_score.towel_cover(fr, items) and (arms_home or _tips_far(fr, nodes[::7].tolist(), 0.12)) \
+        if len(nodes) and shida_score.towel_on_table(fr) and not shida_score.towel_cover(fr, items) \
+                and (arms_home or _tips_far(fr, nodes[::7].tolist(), 0.12)) \
                 and not any(shida_score.in_box(fr, n) for n in items):
-            import torch
-            t0 = np.asarray(STATE["towel0"], dtype=float)
-            flat = t0.copy()
+            flat = np.array(STATE["towel0"], dtype=float)
             flat[:, 0] += dis["shift_x"]
+            flat[:, 1] += dis.get("shift_y", 0.0)
             flat[:, 2] = shida_cases.TZ + (0.07 if getattr(shida_cases, "D4_CARD_BOX_UPRIGHT", False) else 0.06)   # above a standing box
+            if not _tips_far(fr, flat[::7], 0.07):
+                return None
+            import torch
+
             towel = env.unwrapped.scene["towel"]
             dev = "cuda:0"
             ids = torch.tensor([0], dtype=torch.int32, device=dev)
             towel.write_nodal_pos_to_sim_index(torch.tensor(flat[None], dtype=torch.float32, device=dev), env_ids=ids)
             towel.write_nodal_velocity_to_sim_index(torch.zeros((1,) + flat.shape, dtype=torch.float32, device=dev), env_ids=ids)
-            return {"kind": kind, "shift_x": dis["shift_x"]}
+            return {"kind": kind, "shift_x": dis["shift_x"], "shift_y": dis.get("shift_y", 0.0)}
     return None
 
 
@@ -160,8 +252,24 @@ def _limit_grip(env) -> None:
     print(f"[shida_case] gripper effort limit {GRIP_EFFORT} N m on {names}", flush=True)
 
 
+def _observe_arm_start(world, now):
+    if "arm_started_monotonic" in STATE:
+        return
+    baseline = STATE.setdefault("arm_start_joints", {})
+    joints = world.get("joints", {})
+    for arm in ("left", "right"):
+        for index in range(1, 7):
+            name = f"{arm}_arm_joint{index}"
+            value = joints.get(name)
+            if value is not None and np.isfinite(value) and abs(value - baseline.setdefault(name, value)) >= 0.02:
+                STATE["arm_started_monotonic"] = now
+                return
+
+
 def on_request(env, world: dict) -> None:
     if CASE is None:
+        return
+    if STATE["done"]:
         return
     if GRIP_EFFORT > 0 and not STATE.get("grip_set"):
         STATE["grip_set"] = True
@@ -169,37 +277,64 @@ def on_request(env, world: dict) -> None:
             _limit_grip(env)
         except Exception as exc:
             print(f"[shida_case] gripper effort limit failed: {exc!r}", flush=True)
-    fr = _frame(world)
+    now = time.monotonic()
+    episode_start = STATE.setdefault("started_monotonic", now)
+    if WALL_START_ON_MOTION:
+        _observe_arm_start(world, now)
+        elapsed = now - STATE.get("arm_started_monotonic", now)
+    else:
+        elapsed = now - episode_start
+    wall_capped = MAX_WALL_S > 0 and elapsed >= MAX_WALL_S
     F = STATE["frames"]
-    F.append(fr)
-    if STATE["towel0"] is None and fr["towel"]:
-        nodes = np.asarray(fr["towel"], dtype=float)
-        # flat reference grid = node xy at spawn (before draping), used for the D4-5 re-cover
-        STATE["towel0"] = nodes.tolist()
-    try:
-        ev = _referee(env, F)
-    except Exception as exc:
-        ev = None
-        print(f"[shida_case] referee failed: {exc!r}", flush=True)
-    if ev:
-        STATE["disturbed"] = True
-        ev["frame"] = fr["i"]
-        fr["events"].append(ev)
-        print(f"[shida_case] DISTURB {ev}", flush=True)
+    if not wall_capped:
+        fr = _frame(world)
+        fr["wall_elapsed_s"] = round(elapsed, 3)
+        if WALL_START_ON_MOTION:
+            fr["episode_elapsed_s"] = round(now - episode_start, 3)
+        F.append(fr)
+        if STATE["towel0"] is None and fr["towel"]:
+            nodes = np.asarray(fr["towel"], dtype=float)
+            # The flat reference grid is used for the D4-5 re-cover.
+            STATE["towel0"] = nodes.tolist()
+        try:
+            ev = _referee(env, F)
+        except Exception as exc:
+            ev = None
+            print(f"[shida_case] referee failed: {exc!r}", flush=True)
+        if ev:
+            STATE["disturbed"] = True
+            ev["frame"] = fr["i"]
+            fr["events"].append(ev)
+            print(f"[shida_case] DISTURB {ev}", flush=True)
+        home_ok = fr["home"] and all(v < 0.05 for v in fr["home"].values())
+        STATE["home_ok"] = STATE["home_ok"] + 1 if home_ok else 0
+        with open(TRAJ, "a") as f:
+            f.write(json.dumps(fr) + "\n")
+    # A slow inference or action chunk can straddle the cutoff. Score the
+    # last complete observation within the budget.
+    fr = F[-1]
     s = shida_score.score(CASE, F)
-    home_ok = fr["home"] and all(v < 0.05 for v in fr["home"].values())
-    STATE["home_ok"] = STATE["home_ok"] + 1 if home_ok else 0
-    agent_done = os.path.exists(AGENT_DONE)
+    if CASE.get("ruleset"):
+        s["ruleset"] = CASE["ruleset"]
+    agent_done = not wall_capped and os.path.exists(AGENT_DONE)
     capped = bool(MAX_FRAMES) and fr["i"] + 1 >= MAX_FRAMES
-    if (s["total"] >= s["max"] - 1e-6 and STATE["home_ok"] >= 2) or agent_done or capped:
+    if (s["total"] >= s["max"] - 1e-6 and STATE["home_ok"] >= 2) or agent_done or capped or wall_capped:
         STATE["done"] = True
-    with open(TRAJ, "a") as f:
-        f.write(json.dumps(fr) + "\n")
     tmp = SCORE + ".tmp"
+    motion_start = STATE.get("arm_started_monotonic")
+    clock = {"wall_clock_start": "motion", "motion_start_episode_s":
+             round(motion_start - episode_start, 3) if motion_start is not None else None} if WALL_START_ON_MOTION else {}
     with open(tmp, "w") as f:
         json.dump({"case": CASE_ID, "frame": fr["i"], "step": fr["step"], "t": time.time(), "done": STATE["done"],
-                   "agent_done": agent_done, "capped": capped, "disturbed": STATE["disturbed"], **s}, f)
+                   "agent_done": agent_done, "capped": capped, "wall_capped": wall_capped,
+                   "wall_elapsed_s": fr["wall_elapsed_s"], "wall_stop_s": round(elapsed, 3),
+                   "disturbed": STATE["disturbed"], **clock, **s}, f)
     os.replace(tmp, SCORE)
+
+
+def waiting_for_towels() -> bool:
+    return bool(CASE and CASE_ID.startswith("d5c") and any(
+        o.get("shape") == "drop" and name not in ASSIST["shaped"] for name, o in CASE["objects"].items()))
 
 
 def done() -> bool:
@@ -355,14 +490,15 @@ def _towel_drop(k: str, towel) -> None:
             return
         # the swing at release threw the heap 20-40 cm (first try): put the settled heap back where the case puts it
         c = pos.mean(dim=0)
-        pos[:, 0] += st["c0"][0] - c[0]
-        pos[:, 1] += st["c0"][1] - c[1]
+        center = CASE["objects"][k].get("shape_center")
+        target = pos.new_tensor(center) if center is not None else st["c0"][:2]
+        pos[:, :2] += target - c[:2]
         pos[:, 2] = torch.clamp(pos[:, 2], min=shida_cases.TZ + 0.002)
         towel.write_nodal_pos_to_sim_index(pos[None].contiguous(), env_ids=ids)
         towel.write_nodal_velocity_to_sim_index(torch.zeros_like(pos)[None].contiguous(), env_ids=ids)
         ASSIST["shaped"].add(k)
         print(f"[shida_case] towel_start_shape {k}: heap {np.ptp(pos[:, 0].cpu().numpy()):.2f} x "
-              f"{np.ptp(pos[:, 1].cpu().numpy()):.2f} m, moved back to {[round(float(v), 3) for v in st['c0'][:2]]}", flush=True)
+              f"{np.ptp(pos[:, 1].cpu().numpy()):.2f} m, recentered at {[round(float(v), 3) for v in target]}", flush=True)
         return
     f = min(1.0, t / DROP_UP)
     tgt = st["p0"].clone()

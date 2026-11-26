@@ -8,7 +8,12 @@ def aabb(name, o):
     if name == "box":
         ex = S.BOX_L/2*abs(math.cos(yaw)) + S.BOX_W/2*abs(math.sin(yaw)); ey = S.BOX_L/2*abs(math.sin(yaw)) + S.BOX_W/2*abs(math.cos(yaw))
     elif name == "card":
-        nb = len(o["asset"].split("_o")[-1]); ex, ey = (0.016*nb + 0.02)/2, 0.04
+        bars = o["asset"].split("_o")[-1]
+        ex, ey = (0.05, 0.072) if set(bars) <= {"W", "N"} else ((0.016 * len(bars) + 0.02) / 2, 0.04)
+    elif o["asset"].startswith("shida_towel_d5_"):
+        c, s = abs(math.cos(yaw)), abs(math.sin(yaw))
+        x_half, y_half = (dim / 2 for dim in S.D5_SIZE)
+        ex, ey = c * x_half + s * y_half, s * x_half + c * y_half
     elif name.startswith("tape"): ex = ey = 0.045
     elif name.startswith("plate"): ex = ey = 0.09
     elif name.startswith("cube"):
