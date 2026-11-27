@@ -366,8 +366,7 @@ class StructAgent(SuperAgent):
         # packed the red and black rolls out of order before the second "yes" arrived.
         self.fast_recheck = os.environ.get("AGENT_FAST_RECHECK") == "1"
         self.hold_reason: str | None = None
-        self.grasp_check_requests = 0    # incremented by the relay when a pickup is confirmed (D1: which roll is it?)
-        self.grasp_checks_done = 0
+        self.external: list[tuple[str, str]] = []   # relay verdicts, e.g. ("wrong_roll", colour) after a pickup check
 
     # ------------------------------------------------------------------ helpers
     def _d(self):
@@ -381,8 +380,6 @@ class StructAgent(SuperAgent):
         """A first verdict waiting for its confirmation on the next observation (AGENT_FAST_RECHECK)."""
         if not self.fast_recheck or self.done or not self.items:
             return None
-        if self.grasp_check_requests > self.grasp_checks_done and self.k < len(self.items):
-            return "grasp"
         if self.k >= len(self.items):
             return "final" if not self.fix and 0 < self.runs.get("final", 0) < ap.CONFIRM else None
         if self.fix:
@@ -752,6 +749,10 @@ class StructAgent(SuperAgent):
         t0 = self.llm.seconds
         out = self.llm.ask_json(CHECK, [{"type": "text", "text": text}] +
                                 self._views(views, ("camera_front", "camera_left", "camera_right")), max_tokens=1500)
+        if not isinstance(out.get("answers"), dict) or not out["answers"]:
+            # Real Demo1 2026-11-27: one reply came back without answers or "seen"; read as all "no" it would end
+            # streaks and could start corrections. Treat it as a failed check instead.
+            raise ValueError("check reply without answers")
         ans = {k: bool((out.get("answers") or {}).get(k)) for k in qs}
         in_target = [c for c in (norm(self.demo, x) for x in (out.get("in_target") or []) if isinstance(x, str)) if c]
         self.checks += 1
@@ -926,6 +927,34 @@ class StructAgent(SuperAgent):
         if self.k < len(self.items):
             self.items[self.k]["since"] = 0
 
+    def _take_external(self):
+        """A pickup check by the relay (a fresh look right after the lift) is decisive: a roll other than the current
+        one goes straight back on the table, without waiting for a second regular check (real Demo1, 2026-11-27:
+        the second check took 46.6 s while the right gripper carried the red roll)."""
+        while self.external:
+            kind, colour = self.external.pop(0)
+            if kind != "wrong_roll" or self.fix or self.k >= len(self.items) or colour == self.items[self.k]["c"]:
+                continue
+            j = next((i for i, x in enumerate(self.items) if x["c"] == colour and x["status"] == "todo"), None)
+            for key in [x for x in self.runs if x.startswith("holds")]:
+                self.runs.pop(key)
+            if j is None and colour not in self.exclude:
+                continue                       # a roll already packed cannot be in the gripper: a misreading
+            if j is None:
+                self.fix, self.fix_kind = f"put the {self.w(colour)} tape roll back on the table", "exclude"
+            elif self.ordered:
+                self.fix_colour = colour
+                self.fix, self.fix_kind = f"put the {self.w(colour)} tape roll back on the table", "order"
+            else:
+                ap.log(event="follow_held", was=self.items[self.k]["c"], now=colour, source="pickup check")
+                self.items.insert(self.k, self.items.pop(j))
+                self.items[self.k]["since"] = 0
+                self.chunks = 0
+                continue
+            ap.log(event="corrective", command=self.fix, reason="pickup check: another roll held")
+            self.chunks = 0
+            self.recoveries += 1
+
     def _clear_fix(self, r: dict):
         """A corrective command ends when its object is no longer held / in the target (or a covered item is free)."""
         a = r["answers"]
@@ -1016,9 +1045,8 @@ class StructAgent(SuperAgent):
             return self.task
         self.chunks += 1
         self.since_check += 1
-        grasp_requests = self.grasp_check_requests if self.fast_recheck and self.k < len(self.items) else 0
-        due_grasp = grasp_requests > self.grasp_checks_done
-        if due_grasp or self.chunks > ap.MIN_CHUNKS and (self.since_check >= ap.VERIFY_EVERY or (last_idle and self.since_check >= 2)):
+        self._take_external()
+        if self.chunks > ap.MIN_CHUNKS and (self.since_check >= ap.VERIFY_EVERY or (last_idle and self.since_check >= 2)):
             self.since_check = 0
             if self.k >= len(self.items):
                 if self._finish_struct(views):
@@ -1026,8 +1054,6 @@ class StructAgent(SuperAgent):
                     return ap.HOME
             else:
                 r = self.check(views)
-                if due_grasp:
-                    self.grasp_checks_done = grasp_requests
                 self._clear_fix(r)
                 self._apply(views, r)
             if self.fast_recheck:

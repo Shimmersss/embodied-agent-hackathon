@@ -75,6 +75,29 @@ def b64(image) -> str:
 # AGENT_FAST_RECHECK: at most this many consecutive requests keep both arms still while a first verdict is re-checked
 # (a stalled DeepSeek must not freeze the run; 2026-11-27 checks took up to 120 s).
 HOLD_MAX_REQUESTS = int(os.environ.get("ONSITE_HOLD_MAX_REQUESTS", "16"))
+# With a roll in the gripper, releasing the hold early lets WALL-X carry a possibly wrong roll on (real Demo1,
+# 2026-11-27: the red roll was carried for ~30 s after the 16-request limit). These reasons wait longer.
+HOLD_MAX_HELD = int(os.environ.get("ONSITE_HOLD_MAX_HELD", "45"))
+HELD_REASONS = ("grasp", "wrong_roll")
+
+PICKUP_CHECK = ("The {arm} gripper has just closed on a tape roll and lifted it. Look at the {arm} wrist camera "
+                "(between the fingers) and the head camera. Which roll is held between the {arm} gripper's fingers? "
+                'Choose exactly one of: {choices}, "none" if the fingers hold nothing, or "unsure". '
+                'Return only {{"held": "<choice>"}}.')
+
+
+def held_roll(llm, views: dict, arm: str, words: list[str], model: str = "deepseek-flash") -> str:
+    """One quick DeepSeek look at which roll a gripper holds (a fresh view right after the lift)."""
+    from deepseek import DeepSeek, image_part
+
+    llm = llm or DeepSeek(model, timeout=20)
+    content = [{"type": "text", "text": PICKUP_CHECK.format(arm=arm, choices=", ".join(f'"{w}"' for w in words))}]
+    for key in (f"camera_{arm}", "camera_front"):
+        if views.get(key):
+            content.append(image_part(views[key]))
+    answer = llm.ask_json("You inspect a robot gripper. Reply with JSON only.", content, max_tokens=800)
+    held = str(answer.get("held", "unsure")).strip().lower()
+    return held if held in words or held in ("none", "unsure") else "unsure"
 
 
 class OnsiteAgent:
@@ -115,6 +138,9 @@ class OnsiteAgent:
         self.holding = None               # reason both arms are held still on this request, if any
         self.hold_requests = 0
         self.hold_expired = False
+        self.hold_for = None              # the reason the current hold count belongs to
+        self.identity = None              # running pickup check: (future, arm, target word)
+        self.identity_pool = None
         self.carried = False              # the grasp feedback's carry state on the previous request
         self.arms = None                  # ONSITE_SENSOR_PORT + ONSITE_ARM_HINT: head-depth choice of the gripper
         port = os.environ.get("ONSITE_SENSOR_PORT")
@@ -161,25 +187,62 @@ class OnsiteAgent:
                 frame = None
         self.ap.log(event="onsite_pickup_frame", arm=arm, target=self.feedback.target,
                     frame=frame.name if frame else None)
-        if getattr(self.agent, "fast_recheck", False) and getattr(self.agent, "demo", None) == "d1":
-            self.agent.grasp_check_requests += 1
+        agent = self.agent
+        if not (getattr(agent, "fast_recheck", False) and getattr(agent, "demo", None) == "d1" and arm and agent.items):
+            return
+        colours = [x["c"] for x in agent.items] + list(agent.exclude)
+        words = {agent.w(c): c for c in colours}
+        target = (self.feedback.target or "").removesuffix(" tape roll")
+        model = os.environ.get("AGENT_MODEL", "deepseek-flash")
+        views = dict(req.get("views") or {})
+        if self.identity_pool is None:
+            self.identity_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="pickup")
+
+        def look():
+            return held_roll(None, views, arm, list(words), model)
+
+        self.identity = (self.identity_pool.submit(look), arm, target, words, time.monotonic())
+        self.ap.log(event="pickup_check_start", arm=arm, target=target)
+
+    def _pickup_result(self):
+        """Hand a finished pickup check to the agent; a different roll is put back without a second look."""
+        if self.identity is None or not self.identity[0].done():
+            return
+        future, arm, target, words, started = self.identity
+        self.identity = None
+        try:
+            held = future.result()
+        except Exception as exc:                  # no verdict: the regular checks carry on
+            self.ap.log(event="pickup_check", arm=arm, target=target, held=None, error=repr(exc)[:160])
+            return
+        self.ap.log(event="pickup_check", arm=arm, target=target, held=held,
+                    seconds=round(time.monotonic() - started, 1))
+        if held not in ("none", "unsure", target) and held in words:
+            self.agent.external.append(("wrong_roll", words[held]))
 
     def _update_hold(self):
         agent = self.agent
         reason = None
+        self._pickup_result()
         if getattr(agent, "fast_recheck", False) and not getattr(agent, "done", False):
-            reason = agent.hold_reason or ("grasp" if agent.grasp_check_requests > agent.grasp_checks_done else None)
+            reason = agent.hold_reason
+        if reason is None and self.identity is not None:
+            reason = "grasp"
+        if reason is None and getattr(agent, "external", None):
+            reason = "wrong_roll"                 # a pickup verdict the agent has not turned into a command yet
         if reason is None and self.arms is not None and self.arms.pending:
             reason = "arm_select"
-        if reason is None:
+        if reason != self.hold_for:
+            # A new reason starts its own count (real run: a placement hold that turned into the arm choice for the
+            # next roll hit the limit at once, and WALL-X moved before the gripper was named).
             if self.holding:
                 self.ap.log(event="onsite_hold_end", reason=self.holding, requests=self.hold_requests)
-            self.holding, self.hold_requests, self.hold_expired = None, 0, False
-            return
-        if self.hold_expired:
+            self.holding, self.hold_requests, self.hold_expired, self.hold_for = None, 0, False, reason
+        if reason is None or self.hold_expired:
             self.holding = None
             return
-        if self.hold_requests >= HOLD_MAX_REQUESTS:
+        limit = HOLD_MAX_HELD if reason in HELD_REASONS else HOLD_MAX_REQUESTS
+        if self.hold_requests >= limit:
             self.ap.log(event="onsite_hold_expired", reason=reason, requests=self.hold_requests)
             self.holding, self.hold_expired = None, True
             return

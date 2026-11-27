@@ -361,7 +361,10 @@ class HoldTests(unittest.TestCase):
         fast_recheck, done, demo = True, False, "d1"
 
         def __init__(self):
-            self.hold_reason, self.grasp_check_requests, self.grasp_checks_done = None, 0, 0
+            self.hold_reason, self.external, self.items, self.exclude = None, [], [], []
+
+        def w(self, c):
+            return {"purple": "light purple", "yellow": "earth-yellow"}.get(c, c)
 
     def agent(self):
         a = oh.OnsiteAgent(agent_proxy)
@@ -397,21 +400,24 @@ class HoldTests(unittest.TestCase):
         held = oh.checked_actions(unpack(a.guard_reply(reply())), "quanta_x1_pro/gripper-g", 32)
         np.testing.assert_allclose(held["right_ee"][:, 6], oh.API_GRIP_MAX["quanta_x1_pro/gripper-g"])
 
-    def test_a_stalled_recheck_releases_the_hold_after_the_limit(self):
+    def test_each_hold_reason_gets_its_own_limit(self):
         a = self.agent()
-        a.agent.grasp_check_requests = 1                 # a pickup to look at, no check has answered
+        a.agent.hold_reason = "placement"
         for _ in range(oh.HOLD_MAX_REQUESTS):
             a._update_hold()
-            self.assertEqual(a.holding, "grasp")
+            self.assertEqual(a.holding, "placement")
         a._update_hold()
-        self.assertIsNone(a.holding)
+        self.assertIsNone(a.holding)                      # a stalled re-check releases the arms
         a._update_hold()
-        self.assertIsNone(a.holding)                      # stays released until the reason clears
-        a.agent.grasp_checks_done = 1
+        self.assertIsNone(a.holding)                      # and stays released for that reason
+        a.agent.hold_reason = "extra"                     # a new reason (real run: placement -> arm choice) holds anew
         a._update_hold()
-        a.agent.hold_reason = "placement"
-        a._update_hold()
-        self.assertEqual(a.holding, "placement")
+        self.assertEqual((a.holding, a.hold_requests), ("extra", 1))
+        a.agent.hold_reason = "wrong_roll"                # a roll in the hand waits much longer
+        for _ in range(oh.HOLD_MAX_REQUESTS + 5):
+            a._update_hold()
+        self.assertEqual(a.holding, "wrong_roll")
+        self.assertGreater(oh.HOLD_MAX_HELD, oh.HOLD_MAX_REQUESTS)
 
     def test_head_depth_arm_choice_holds_then_names_the_gripper(self):
         class Arms:
@@ -434,19 +440,58 @@ class HoldTests(unittest.TestCase):
         self.assertEqual(a._instruction(req), "put the red tape roll back on the table")
         self.assertIsNone(a.arms.targets[-1])
 
-    def test_a_confirmed_pickup_asks_the_agent_which_roll_is_held(self):
+    def test_a_confirmed_pickup_asks_which_roll_is_held(self):
         from types import SimpleNamespace
+        from unittest.mock import patch
 
         a = self.agent()
-        a.feedback = SimpleNamespace(carry=False, target="red tape roll", contact=SimpleNamespace(arm="left"))
-        req = {"views": {"camera_left": "aW1hZ2U="}}
-        a.carried = False
-        a.feedback.carry = True
-        a._pickup_confirmed(req)
-        self.assertEqual(a.agent.grasp_check_requests, 1)
-        frames = list((oh.Path(agent_proxy.STATE_DIR) / "frames").glob("grasp_*_left.jpg"))
+        a.agent.items = [{"c": "purple"}, {"c": "yellow"}, {"c": "red"}]
+        a.feedback = SimpleNamespace(carry=True, target="light purple tape roll", contact=SimpleNamespace(arm="right"))
+        req = {"views": {"camera_right": "aW1hZ2U=", "camera_front": "aW1hZ2U="}}
+        release = __import__("threading").Event()
+        seen = {}
+
+        def fake_held(llm, views, arm, words, model=None):
+            seen.update(arm=arm, words=words, views=sorted(views))
+            release.wait(2)
+            return "red"
+
+        with patch.object(oh, "held_roll", fake_held):
+            a._pickup_confirmed(req)
+            a._update_hold()
+            self.assertEqual(a.holding, "grasp")          # still while the pickup check runs
+            release.set()
+            a.identity[0].result(timeout=2)
+            a._update_hold()
+        self.assertEqual(seen["arm"], "right")
+        self.assertEqual(seen["words"], ["light purple", "earth-yellow", "red"])
+        self.assertEqual(a.agent.external, [("wrong_roll", "red")])
+        self.assertEqual(a.holding, "wrong_roll")          # until the agent turns it into the put-back command
+        a.agent.external.clear()
+        a._update_hold()
+        self.assertIsNone(a.holding)
+        frames = list((oh.Path(agent_proxy.STATE_DIR) / "frames").glob("grasp_*_right.jpg"))
         self.assertTrue(frames and frames[-1].read_bytes() == b"image")
 
+    def test_the_right_roll_or_no_verdict_changes_nothing(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        a = self.agent()
+        a.agent.items = [{"c": "purple"}, {"c": "red"}]
+        a.feedback = SimpleNamespace(carry=True, target="light purple tape roll", contact=SimpleNamespace(arm="left"))
+        for verdict in ("light purple", "unsure", "none", RuntimeError("timeout")):
+            def fake_held(llm, views, arm, words, model=None, verdict=verdict):
+                if isinstance(verdict, Exception):
+                    raise verdict
+                return verdict
+
+            with patch.object(oh, "held_roll", fake_held):
+                a._pickup_confirmed({"views": {}})
+                a.identity[0].result(timeout=2) if not isinstance(verdict, Exception) else a.identity[0].exception(2)
+                a._update_hold()
+            self.assertEqual(a.agent.external, [], verdict)
+            self.assertIsNone(a.holding)
 
 if __name__ == "__main__":
     unittest.main()

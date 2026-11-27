@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import os
 import re
 from dataclasses import dataclass
 
@@ -22,6 +23,12 @@ PLACEMENT = re.compile(
 MIN_OPEN, CLOSE, CONTRACTION = 0.17, 0.10, 0.12
 PROOF_LIFT = 0.025
 PROOF_REQUESTS = 5
+# Measured jaw opening (normalised by the API range 1.526). Real Demo1 2026-11-27, G gripper: a held tape roll stops
+# the jaw at 0.085-0.095 raw (0.056-0.062), an empty closure reaches about 0 (-0.003..0.005 raw). AGENT_JAW_CHECK=1
+# uses it on site: a held-width jaw confirms a lifted pickup without the wrist colour test, an empty one vetoes it
+# (the wrist test confirmed an empty closure as the black roll in that run).
+JAW_EMPTY = 0.012 / 1.526
+JAW_HELD_MIN = 0.03 / 1.526
 
 
 def target_of(command: str) -> str | None:
@@ -139,6 +146,7 @@ class Contact:
     evidence: VisualEvidence | None = None
     joints: np.ndarray | None = None
     gap_m: float | None = None
+    jaw_held: int = 0
 
 
 class GraspFeedback:
@@ -151,6 +159,7 @@ class GraspFeedback:
         self.tape_rim = tape_rim
         self.inline_pickup = inline_pickup
         self.recover_release = recover_release
+        self.jaw_check = os.environ.get("AGENT_JAW_CHECK") == "1"
         self.reported_sensors = None
         self.reset()
 
@@ -256,15 +265,23 @@ class GraspFeedback:
             last = contact.evidence
             new_view = evidence and last and evidence.source == last.source and evidence.image_id != last.image_id
             near = new_view and np.linalg.norm(np.subtract(evidence.center, last.center)) <= 0.12
-            if near and lifted >= PROOF_LIFT and pose[6] < MIN_OPEN and valid_gap and (moved is None or moved >= 0.01):
+            jaw_empty = self.jaw_check and pose[6] < JAW_EMPTY
+            jaw_held = self.jaw_check and JAW_HELD_MIN <= pose[6] <= CLOSE
+            contact.jaw_held = contact.jaw_held + 1 if jaw_held else 0
+            proof = (near or contact.jaw_held >= 2) and not jaw_empty
+            if proof and lifted >= PROOF_LIFT and pose[6] < MIN_OPEN and valid_gap and (moved is None or moved >= 0.01):
                 self.carry = True
                 self.log(event="grasp_confirmed", arm=contact.arm, target=target, lift_cm=round(100 * lifted, 1),
                          finger_gap_mm=None if gap is None else round(gap * 1000, 1),
-                         max_joint_delta_rad=None if moved is None else round(moved, 3), vision=evidence.source)
+                         max_joint_delta_rad=None if moved is None else round(moved, 3),
+                         vision=evidence.source if near else "jaw", jaw=round(float(pose[6]) * 1.526, 4))
                 return carry_instruction
+            if near and jaw_empty and lifted >= PROOF_LIFT:
+                self.log(event="grasp_jaw_veto", arm=contact.arm, target=target, jaw=round(float(pose[6]) * 1.526, 4))
             contact.missing = contact.missing + 1 if evidence is None else 0
             contact.evidence = evidence
-            contact.empty = contact.empty + 1 if gap is not None and gap <= 0.006 and pose[6] <= CLOSE else 0
+            closed_empty = (gap is not None and gap <= 0.006 and pose[6] <= CLOSE) or jaw_empty
+            contact.empty = contact.empty + 1 if closed_empty else 0
             if (contact.empty >= 2 or contact.frames >= PROOF_REQUESTS or (lifted >= PROOF_LIFT and contact.missing >= 2)
                     or (contact.frames >= 2 and pose[6] >= MIN_OPEN)):
                 self.retries += 1

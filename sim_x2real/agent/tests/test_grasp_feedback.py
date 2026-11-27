@@ -46,6 +46,33 @@ class GraspFeedbackTests(unittest.TestCase):
         self.assertEqual(self.gate.instruction_for("put the black tape roll into the brown box", request(0.04)),
                          "pick up the black tape roll")
 
+    def test_jaw_opening_confirms_a_held_roll_without_wrist_colour(self):
+        import grasp_feedback as gf
+
+        held = 0.090 / 1.526                     # real Demo1 2026-11-27: a roll stops the G jaw at 0.085-0.095
+        gate = GraspFeedback(lambda **event: self.events.append(event))
+        gate.jaw_check = True
+        self.assertEqual(gate.instruction_for(PLACE, request(0.4)), PICK)
+        gate.instruction_for(PLACE, request(held))                       # closure, no wrist colour at all
+        gate.instruction_for(PLACE, request(held, 0.015))
+        self.assertEqual(gate.instruction_for(PLACE, request(held, 0.040)), HELD_PLACE)
+        confirmed = [e for e in self.events if e["event"] == "grasp_confirmed"]
+        self.assertEqual((confirmed[0]["vision"], confirmed[0]["jaw"]), ("jaw", 0.09))
+        self.assertLess(gf.JAW_HELD_MIN, held)
+
+    def test_empty_jaw_vetoes_a_wrist_colour_match(self):
+        empty = -0.001 / 1.526                   # the run's false "black roll" confirmation: the jaw had closed fully
+        gate = GraspFeedback(lambda **event: self.events.append(event))
+        gate.jaw_check = True
+        gate.instruction_for(PLACE, request(0.4))
+        gate.instruction_for(PLACE, request(empty, camera=wrist()))
+        gate.instruction_for(PLACE, request(empty, 0.015, wrist(background=(13, 118, 106))))
+        out = gate.instruction_for(PLACE, request(empty, 0.042, wrist(background=(15, 126, 112))))
+        names = [e["event"] for e in self.events]
+        self.assertNotIn("grasp_confirmed", names)
+        self.assertIn("grasp_retry", names)                              # counted as an empty closure
+        self.assertTrue(out.startswith("pick up the red tape roll"))
+
     def test_whole_roll_placement_commands_keep_grasp_and_box_constraints(self):
         commands = {
             "put the red tape roll flat inside the brown box, below the rim, and release it":

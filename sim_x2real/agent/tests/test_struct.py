@@ -558,20 +558,40 @@ with patch.dict(os.environ, {"AGENT_FAST_RECHECK": "1"}):
     assert checks() == 3 and a.hold_reason is None and a.items[0]["status"] == "done", (checks(), a.hold_reason)
 
     def wrong_roll(ids, n):
-        return {"cur": False, "free": True, "fallen": False, "holds1": n in (2, 3)}
+        return {"cur": False, "free": True, "fallen": False, "holds1": n == 1}
 
     ap, a, fake = load({"items": ["red", "black"]}, wrong_roll, ["red", "black"])
     ap.VERIFY_EVERY = 6
     a.instruction_for(req, False)
-    a.grasp_check_requests += 1                                      # the relay saw a pickup: look now
-    assert a.pending() == "grasp"
-    a.instruction_for(req, False)
-    assert fake.systems.count("check") == 1 and a.grasp_checks_done == 1 and a.hold_reason is None
-    a.grasp_check_requests += 1
-    a.instruction_for(req, False)                                    # second pickup: black is in the gripper
+    until(a, fake, lambda: fake.systems.count("check") == 1)        # a regular look sees black held once
     assert a.hold_reason == "wrong_roll", a.hold_reason
-    sent = a.instruction_for(req, False)                             # confirmed on the next request: put it back
-    assert sent == "put the black tape roll back on the table" and a.hold_reason is None, (sent, a.hold_reason)
+    sent = a.instruction_for(req, False)                             # the next request looks again: no longer held
+    assert a.hold_reason is None and not sent.startswith("put the black tape roll back"), sent
+
+    # The relay's pickup check is decisive: one verdict puts a later roll back at once, no second regular check.
+    ap, a, fake = load({"items": ["red", "black"]}, lambda ids, n: {"cur": False, "free": True}, ["red", "black"])
+    ap.VERIFY_EVERY = 6
+    a.instruction_for(req, False)
+    a.external.append(("wrong_roll", "black"))
+    sent = a.instruction_for(req, False)
+    assert sent == "put the black tape roll back on the table" and a.fix_kind == "order", (sent, a.fix_kind)
+    assert fake.systems.count("check") == 0 and not a.external
+    a.fix = a.fix_kind = a.fix_colour = None
+    a.external += [("wrong_roll", "red"), ("wrong_roll", "green")]  # the current roll / an unknown colour: no change
+    assert a.instruction_for(req, False) == a.command() and a.fix is None and not a.external
+
+    # A check reply without answers is a failed check, not "no" to every question.
+    ap, a, fake = load({"items": ["red"]}, lambda ids, n: {}, ["red"])
+    fake.ask_json = lambda system, content, **kw: {"seen": None} if "yes / no questions" in system else {}
+    a.items = [dict(c="red", status="todo", tries=0, since=0, alt=0, cmds=["put the red tape roll into the brown box"],
+                    q="?")]
+    a.task, a.demo, a.checked_demo, a.warmup = D1, "d1", True, 0
+    try:
+        a.check({"camera_front": "x"})
+    except ValueError as exc:
+        assert "without answers" in str(exc)
+    else:
+        raise AssertionError("an empty check reply was accepted")
 
 with patch.dict(os.environ, {"AGENT_FAST_RECHECK": ""}):
     ap, a, fake = load({"items": ["red", "black"]}, first_yes, ["red", "black"])
