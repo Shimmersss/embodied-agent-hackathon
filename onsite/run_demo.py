@@ -78,16 +78,19 @@ def run_demo(args, goal, run_dir, env):
                 client = subprocess.Popen(client_command(args, goal), stdin=subprocess.PIPE,
                                           stdout=client_log, stderr=subprocess.STDOUT,
                                           start_new_session=True)
-                outcome = "官方客户端已结束"
+                outcome = "官方客户端已结束（到达时限或在 WebUI 停止）"
+                events = ""
                 try:
                     print("已启动。按 Ctrl+C 可请求正常停止。", flush=True)
                     while True:
-                        events = relay_tail.read()
+                        events = events[-4096:] + relay_tail.read()     # a marker may straddle two reads
                         if '"event": "complete"' in events:
                             outcome = "Agent 判定完成"
                             break
-                        if "Harness failed:" in events or "Connection closed;" in events or relay.poll() is not None:
+                        if "Harness failed:" in events or relay.poll() is not None:
                             raise RuntimeError(f"中继会话中断，请查看 {relay_path}")
+                        if "Connection closed;" in events:
+                            break           # the client closed the session itself: its time limit or a WebUI stop
                         if client.poll() is not None:
                             break
                         time.sleep(0.2)
@@ -104,7 +107,7 @@ def run_demo(args, goal, run_dir, env):
             if client.returncode or "[infer-session] done" not in client_output:
                 raise RuntimeError(f"未确认客户端正常 STOP/CLOSE，请检查 WebUI 和 {client_path}")
             if outcome != "Agent 判定完成":
-                raise RuntimeError(f"运行已停止，Agent 未报告完成。请查看 {relay_path}")
+                raise RuntimeError(f"{outcome}，Agent 未报告完成。请查看 {relay_path}")
             print(f"{outcome}，官方客户端已正常停止。")
         finally:
             if relay.poll() is None:
@@ -146,6 +149,9 @@ def main():
         run_dir = Path(tempfile.mkdtemp(prefix=time.strftime(f"%Y%m%d_%H%M%S_{args.demo}_"), dir=runs))
         env.update(AGENT_VARIANT="struct", AGENT_STRUCT_DEMOS="all", AGENT_BLIND_DEMO="1", AGENT_DIR=str(run_dir),
                    AGENT_NO_HOME="1", AGENT_WARMUP_CHUNKS="1", AGENT_DONE_FILE="")
+        # Hold both arms while a first verdict is re-checked, and bound each DeepSeek call (real Demo1 run, 2026-11-27).
+        for name, value in (("AGENT_FAST_RECHECK", "1"), ("DEEPSEEK_TIMEOUT", "30"), ("DEEPSEEK_RETRIES", "2")):
+            env.setdefault(name, value)
         print(f"本轮日志位于 {run_dir}", flush=True)
         run_demo(args, goal, run_dir, env)
         return 0
@@ -153,7 +159,7 @@ def main():
         print("\n已请求停止。请在 WebUI 确认本轮已结束。", file=sys.stderr)
         return 130
     except (EOFError, OSError, RuntimeError) as exc:
-        print(f"启动或运行中断。{exc}", file=sys.stderr)
+        print(f"启动或运行中断。{exc or type(exc).__name__}", file=sys.stderr)
         return 1
 
 

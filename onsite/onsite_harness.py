@@ -72,6 +72,11 @@ def b64(image) -> str:
     return s.split(",", 1)[1] if s.startswith("data:") else s
 
 
+# AGENT_FAST_RECHECK: at most this many consecutive requests keep both arms still while a first verdict is re-checked
+# (a stalled DeepSeek must not freeze the run; 2026-11-27 checks took up to 120 s).
+HOLD_MAX_REQUESTS = int(os.environ.get("ONSITE_HOLD_MAX_REQUESTS", "16"))
+
+
 class OnsiteAgent:
     """Adapter: public_v2 observation -> agent_proxy.Agent, without blocking the robot on DeepSeek."""
 
@@ -106,13 +111,83 @@ class OnsiteAgent:
         self.awaiting_design_plan = self.design_plan
         self.blind_demo = os.environ.get("AGENT_BLIND_DEMO") == "1"
         self.awaiting_scene_plan = self.blind_demo and bool(goal)
+        self.measured = None              # last observed absolute arm poses (public_v2 units), for holding still
+        self.holding = None               # reason both arms are held still on this request, if any
+        self.hold_requests = 0
+        self.hold_expired = False
+        self.carried = False              # the grasp feedback's carry state on the previous request
         if self.feedback is not None:
             self.feedback.reset()
 
     def _instruction(self, req: dict) -> str:
+        instruction = self.current
         if self.feedback is not None and supported_task(self.goal):
-            return self.feedback.instruction_for(self.current, req)
-        return self.current
+            instruction = self.feedback.instruction_for(self.current, req)
+            carry = bool(self.feedback.carry)
+            if carry and not self.carried:
+                self._pickup_confirmed(req)
+            self.carried = carry
+        self._update_hold()
+        return instruction
+
+    def _pickup_confirmed(self, req: dict):
+        """D1: a confirmed pickup says nothing about which roll is held. Keep it still and let the agent look."""
+        contact = self.feedback.contact
+        arm = contact.arm if contact is not None else None
+        frame = None
+        if arm and self.agent is not None:
+            image = (req.get("views") or {}).get(f"camera_{arm}")
+            frames = Path(self.ap.STATE_DIR) / "frames"
+            try:
+                frames.mkdir(parents=True, exist_ok=True)
+                frame = frames / f"grasp_{time.strftime('%H%M%S')}_{arm}.jpg"
+                frame.write_bytes(base64.b64decode(image))
+            except (OSError, TypeError, ValueError):
+                frame = None
+        self.ap.log(event="onsite_pickup_frame", arm=arm, target=self.feedback.target,
+                    frame=frame.name if frame else None)
+        if getattr(self.agent, "fast_recheck", False) and getattr(self.agent, "demo", None) == "d1":
+            self.agent.grasp_check_requests += 1
+
+    def _update_hold(self):
+        agent = self.agent
+        reason = None
+        if getattr(agent, "fast_recheck", False) and not getattr(agent, "done", False):
+            reason = agent.hold_reason or ("grasp" if agent.grasp_check_requests > agent.grasp_checks_done else None)
+        if reason is None:
+            if self.holding:
+                self.ap.log(event="onsite_hold_end", reason=self.holding, requests=self.hold_requests)
+            self.holding, self.hold_requests, self.hold_expired = None, 0, False
+            return
+        if self.hold_expired:
+            self.holding = None
+            return
+        if self.hold_requests >= HOLD_MAX_REQUESTS:
+            self.ap.log(event="onsite_hold_expired", reason=reason, requests=self.hold_requests)
+            self.holding, self.hold_expired = None, True
+            return
+        if not self.holding:
+            self.ap.log(event="onsite_hold_start", reason=reason)
+        self.holding = reason
+        self.hold_requests += 1
+
+    def hold_reply(self, reply_frame: bytes) -> bytes:
+        """Replace every WALL-X row of both arms with the measured pose and gripper (sync inference only)."""
+        reply = official.unpack(reply_frame)
+        if not isinstance(reply, dict) or "error" in reply or not self.measured:
+            return reply_frame
+        actions = reply.get("actions") or {}
+        for arm in ("left_ee", "right_ee"):
+            action = actions.get(arm)
+            if not isinstance(action, dict) or arm not in self.measured:
+                return reply_frame
+            rows = len(np.asarray(action.get("position", [])))
+            if rows < 1:
+                return reply_frame
+            p, r, g = self.measured[arm]
+            action.update(position=np.tile(p, (rows, 1)), rotation_rpy=np.tile(r, (rows, 1)),
+                          gripper=np.full(rows, g))
+        return official.pack(reply)
 
     # -- format conversion ------------------------------------------------------------------------------------
     def to_agent_request(self, observation: dict) -> dict:
@@ -120,10 +195,12 @@ class OnsiteAgent:
         self.api_grip_max = API_GRIP_MAX[observation["embodiment"]]
         state = {}
         extra = obs.get("extra_state")
+        self.measured = {}
         for arm, key in (("left_ee", "follow1_pos"), ("right_ee", "follow2_pos")):
             st = obs["state"][arm]
             p = np.asarray(st["position"], float)
             r = np.asarray(st["rotation_rpy"], float)
+            self.measured[arm] = (p.copy(), r.copy(), float(np.asarray(st["gripper"], float)))
             if self.home is None or arm not in self.home:
                 self.home = self.home or {}
                 self.home[arm] = (p.copy(), r.copy())
@@ -241,6 +318,8 @@ class OnsiteAgent:
 
     def guard_reply(self, reply_frame: bytes) -> bytes:
         """Apply the same grip-transition guard used in simulation to public_v2 action rows."""
+        if self.holding:
+            return self.hold_reply(reply_frame)
         if self.feedback is None or self.feedback.target is None or not self.home:
             return reply_frame
         reply = official.unpack(reply_frame)

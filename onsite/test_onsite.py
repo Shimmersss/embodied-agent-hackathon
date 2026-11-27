@@ -354,5 +354,67 @@ class BlindDemoTests(unittest.TestCase):
             a.step(observation(), a.goal)
 
 
+class HoldTests(unittest.TestCase):
+    """AGENT_FAST_RECHECK: both arms stay at the measured pose while a first verdict is re-checked."""
+
+    class Stub:
+        fast_recheck, done, demo = True, False, "d1"
+
+        def __init__(self):
+            self.hold_reason, self.grasp_check_requests, self.grasp_checks_done = None, 0, 0
+
+    def agent(self):
+        a = oh.OnsiteAgent(agent_proxy)
+        a.reset("goal")
+        a.agent = self.Stub()
+        a.to_agent_request(observation(lx=0.31, g=0.4))
+        self.addCleanup(a.pool.shutdown, wait=False)
+        return a
+
+    def test_hold_replaces_every_row_with_the_measured_pose(self):
+        a = self.agent()
+        a.agent.hold_reason = "placement"
+        a._update_hold()
+        self.assertEqual(a.holding, "placement")
+        held = unpack(a.guard_reply(reply(moving=True)))["actions"]
+        np.testing.assert_allclose(held["left_ee"]["position"], np.tile([0.31, 0.27, 0.18], (32, 1)))
+        np.testing.assert_allclose(held["right_ee"]["rotation_rpy"], np.zeros((32, 3)))
+        np.testing.assert_allclose(held["left_ee"]["gripper"], np.full(32, 0.4))
+        a.agent.hold_reason = None
+        a._update_hold()
+        self.assertIsNone(a.holding)
+        moving = unpack(a.guard_reply(reply(moving=True)))["actions"]
+        self.assertGreater(np.ptp(moving["left_ee"]["position"][:, 0]), 0.04)      # released: WALL-X rows again
+
+    def test_a_stalled_recheck_releases_the_hold_after_the_limit(self):
+        a = self.agent()
+        a.agent.grasp_check_requests = 1                 # a pickup to look at, no check has answered
+        for _ in range(oh.HOLD_MAX_REQUESTS):
+            a._update_hold()
+            self.assertEqual(a.holding, "grasp")
+        a._update_hold()
+        self.assertIsNone(a.holding)
+        a._update_hold()
+        self.assertIsNone(a.holding)                      # stays released until the reason clears
+        a.agent.grasp_checks_done = 1
+        a._update_hold()
+        a.agent.hold_reason = "placement"
+        a._update_hold()
+        self.assertEqual(a.holding, "placement")
+
+    def test_a_confirmed_pickup_asks_the_agent_which_roll_is_held(self):
+        from types import SimpleNamespace
+
+        a = self.agent()
+        a.feedback = SimpleNamespace(carry=False, target="red tape roll", contact=SimpleNamespace(arm="left"))
+        req = {"views": {"camera_left": "aW1hZ2U="}}
+        a.carried = False
+        a.feedback.carry = True
+        a._pickup_confirmed(req)
+        self.assertEqual(a.agent.grasp_check_requests, 1)
+        frames = list((oh.Path(agent_proxy.STATE_DIR) / "frames").glob("grasp_*_left.jpg"))
+        self.assertTrue(frames and frames[-1].read_bytes() == b"image")
+
+
 if __name__ == "__main__":
     unittest.main()

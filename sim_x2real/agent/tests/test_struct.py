@@ -533,4 +533,52 @@ with patch.dict(os.environ, {"AGENT_BLIND_DEMO": "1"}):
         a.instruction_for({"instruction": D1, "views": {"camera_front": "Yg=="}}, False)
         assert bool(a.items) == absent
 
+# AGENT_FAST_RECHECK (real Demo1, 2026-11-27): a first "placed" or "holding a later roll" verdict asks the relay to
+# hold still and is re-checked on the very next request; a confirmed pickup also gets a check of which roll is held.
+with patch.dict(os.environ, {"AGENT_FAST_RECHECK": "1"}):
+    req = {"instruction": D1, "views": {"camera_front": "x"}, "state": state()}
+
+    def first_yes(ids, n):
+        return {"cur": n >= 2, "free": True, "fallen": False}
+
+    def until(a, fake, cond, limit=20):
+        for _ in range(limit):
+            if cond():
+                return
+            a.instruction_for(req, False)
+        raise AssertionError("condition not reached")
+
+    ap, a, fake = load({"items": ["red", "black"]}, first_yes, ["red", "black"])
+    ap.VERIFY_EVERY = 6
+    checks = lambda: fake.systems.count("check")                     # noqa: E731
+    a.instruction_for(req, False)                                    # plan
+    until(a, fake, lambda: checks() == 2)                            # the second regular look says "placed"
+    assert a.hold_reason == "placement", a.hold_reason
+    a.instruction_for(req, False)                                    # confirmed on the next request, not 6 later
+    assert checks() == 3 and a.hold_reason is None and a.items[0]["status"] == "done", (checks(), a.hold_reason)
+
+    def wrong_roll(ids, n):
+        return {"cur": False, "free": True, "fallen": False, "holds1": n in (2, 3)}
+
+    ap, a, fake = load({"items": ["red", "black"]}, wrong_roll, ["red", "black"])
+    ap.VERIFY_EVERY = 6
+    a.instruction_for(req, False)
+    a.grasp_check_requests += 1                                      # the relay saw a pickup: look now
+    assert a.pending() == "grasp"
+    a.instruction_for(req, False)
+    assert fake.systems.count("check") == 1 and a.grasp_checks_done == 1 and a.hold_reason is None
+    a.grasp_check_requests += 1
+    a.instruction_for(req, False)                                    # second pickup: black is in the gripper
+    assert a.hold_reason == "wrong_roll", a.hold_reason
+    sent = a.instruction_for(req, False)                             # confirmed on the next request: put it back
+    assert sent == "put the black tape roll back on the table" and a.hold_reason is None, (sent, a.hold_reason)
+
+with patch.dict(os.environ, {"AGENT_FAST_RECHECK": ""}):
+    ap, a, fake = load({"items": ["red", "black"]}, first_yes, ["red", "black"])
+    ap.VERIFY_EVERY = 6
+    a.instruction_for(req, False)
+    for _ in range(13):
+        a.instruction_for(req, False)
+    assert a.hold_reason is None and fake.systems.count("check") == 2, fake.systems.count("check")   # default unchanged
+
 print("STRUCT OK")

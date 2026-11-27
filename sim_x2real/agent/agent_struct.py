@@ -360,6 +360,14 @@ class StructAgent(SuperAgent):
         self.confirm_hold = os.environ.get("AGENT_CONFIRM_HOLD") == "1"
         self.blind_demo = os.environ.get("AGENT_BLIND_DEMO") == "1"
         self.d4_before: str | None = None
+        # AGENT_FAST_RECHECK (on site): a first verdict that would change the plan is re-checked on the next
+        # observation, and hold_reason asks the relay to keep both arms still until it is confirmed or rejected.
+        # Real run 2026-11-27 Demo1: one check took 99 s; WALL-X kept the finished "put the purple roll" command and
+        # packed the red and black rolls out of order before the second "yes" arrived.
+        self.fast_recheck = os.environ.get("AGENT_FAST_RECHECK") == "1"
+        self.hold_reason: str | None = None
+        self.grasp_check_requests = 0    # incremented by the relay when a pickup is confirmed (D1: which roll is it?)
+        self.grasp_checks_done = 0
 
     # ------------------------------------------------------------------ helpers
     def _d(self):
@@ -368,6 +376,24 @@ class StructAgent(SuperAgent):
     def w(self, c: str | None) -> str | None:
         """The word said for a colour (commands and questions)."""
         return WORDS.get(self.demo, {}).get(c, c) if c else c
+
+    def pending(self) -> str | None:
+        """A first verdict waiting for its confirmation on the next observation (AGENT_FAST_RECHECK)."""
+        if not self.fast_recheck or self.done or not self.items:
+            return None
+        if self.grasp_check_requests > self.grasp_checks_done and self.k < len(self.items):
+            return "grasp"
+        if self.k >= len(self.items):
+            return "final" if not self.fix and 0 < self.runs.get("final", 0) < ap.CONFIRM else None
+        if self.fix:
+            return None
+        if 0 < self.runs.get("cur", 0) < ap.CONFIRM:
+            return "placement"
+        if any(0 < v < ap.CONFIRM for key, v in list(self.runs.items()) if key.startswith("holds")):
+            return "wrong_roll"
+        if 0 < self.runs.get("extra", 0) < ap.CONFIRM:
+            return "extra"
+        return None
 
     def _streak(self, key: str, cond: bool) -> int:
         self.runs[key] = self.runs.get(key, 0) + 1 if cond else 0
@@ -990,15 +1016,28 @@ class StructAgent(SuperAgent):
             return self.task
         self.chunks += 1
         self.since_check += 1
-        if self.chunks > ap.MIN_CHUNKS and (self.since_check >= ap.VERIFY_EVERY or (last_idle and self.since_check >= 2)):
+        grasp_requests = self.grasp_check_requests if self.fast_recheck and self.k < len(self.items) else 0
+        due_grasp = grasp_requests > self.grasp_checks_done
+        if due_grasp or self.chunks > ap.MIN_CHUNKS and (self.since_check >= ap.VERIFY_EVERY or (last_idle and self.since_check >= 2)):
             self.since_check = 0
             if self.k >= len(self.items):
                 if self._finish_struct(views):
+                    self.hold_reason = None
                     return ap.HOME
             else:
                 r = self.check(views)
+                if due_grasp:
+                    self.grasp_checks_done = grasp_requests
                 self._clear_fix(r)
                 self._apply(views, r)
+            if self.fast_recheck:
+                reason = self.pending()
+                if reason != self.hold_reason:
+                    ap.log(event="recheck_hold" if reason else "recheck_release", reason=reason or self.hold_reason,
+                           step=self.k)
+                self.hold_reason = reason
+                if reason:
+                    self.since_check = ap.VERIFY_EVERY       # look again on the very next observation
         if self.confirm_hold and not self.fix and self.k < len(self.items) and 0 < self.runs.get("cur", 0) < ap.CONFIRM:
             # The first view already shows this step complete. Pause the old
             # motion and confirm on the next camera observation.
