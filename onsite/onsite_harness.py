@@ -168,18 +168,20 @@ class OnsiteAgent:
             self.skipped += 1
         waiting_for_plan = self.awaiting_scene_plan or self.awaiting_design_plan or self.awaiting_pick_plan
         try:
-            plan_wait = 90 if self.blind_demo else 45 if self.awaiting_design_plan else 20 if self.awaiting_pick_plan else self.fast_wait
+            plan_wait = 90 if self.awaiting_scene_plan else 45 if self.awaiting_design_plan else 20 if self.awaiting_pick_plan else self.fast_wait
             out = self.future.result(timeout=plan_wait)
         except concurrent.futures.TimeoutError:
-            if self.blind_demo:
+            if self.awaiting_scene_plan:
                 raise TimeoutError("The observation-based demo decision timed out")
             if waiting_for_plan:
                 raise TimeoutError("The initial ordered task plan timed out")
             return self._instruction(req)
         except Exception as exc:          # LLM / agent failure: keep the last instruction, log, carry on
+            from agent_struct import ScenePlanError
+
             self.future = None
             self.ap.log(event="onsite_agent_error", error=repr(exc))
-            if waiting_for_plan or self.blind_demo:
+            if waiting_for_plan or isinstance(exc, ScenePlanError):    # blind D4 re-plan after uncovering
                 raise
             return self._instruction(req)
         self.future = None

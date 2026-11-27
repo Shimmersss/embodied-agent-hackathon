@@ -516,6 +516,17 @@ with patch.dict(os.environ, {"AGENT_BLIND_DEMO": "1"}):
         "put the paper ball onto the yellow plate",
     }
 
+    for box_side, raises in (("left", False), (None, True)):       # a visible box with nothing exposed is a finish
+        ap, a, fake = load({"move": [] if box_side else ["battery"], "box_side": box_side}, lambda ids, n: {}, [])
+        a.instruction_for({"instruction": d4, "views": {"camera_front": "YQ=="}}, False)
+        try:
+            for _ in range(ap.CONFIRM):
+                a._apply({"camera_front": "Yg=="}, {"answers": {"cur": True}})
+        except ValueError as exc:
+            assert raises and type(exc).__name__ == "ScenePlanError", exc
+        else:
+            assert not raises and [item["c"] for item in a.items] == ["towel"] and a.d4_before is None
+
     for absent in (True, False):
         ap, a, fake = load({"items": ["red"], "present": ["red"], "card_absent": absent, "tape_count": 1},
                            lambda ids, n: {}, [])

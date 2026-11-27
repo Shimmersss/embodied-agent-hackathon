@@ -145,6 +145,10 @@ BLIND_WASTE_PLATES = {
 }
 
 
+class ScenePlanError(ValueError):
+    """A blind demo cannot plan from the live scene; the on-site relay ends the run instead of carrying on."""
+
+
 def norm_obj(word: str) -> str | None:
     w = str(word).lower()
     if "hand towel" in w or "small towel" in w:
@@ -551,7 +555,7 @@ class StructAgent(SuperAgent):
         if self.blind_demo and self.demo == "d4" and not after_uncover:
             self.d4_before = views.get("camera_front")
             if not self.d4_before:
-                raise ValueError("The head camera is required to identify newly uncovered objects")
+                raise ScenePlanError("The head camera is required to identify newly uncovered objects")
             self.items = [dict(item_steps("d4", [], None)[0], status="todo", tries=0, since=0, alt=0)]
             self._save(views, "before_uncover")
             return
@@ -602,8 +606,8 @@ class StructAgent(SuperAgent):
                 key = lambda m: EASY_FIRST.index(m["object"] if isinstance(m, dict) else m) if (m["object"] if isinstance(m, dict) else m) in EASY_FIRST else 9   # noqa: E731
                 move = sorted(move, key=key)
             if after_uncover:
-                if bool(move) != (box_side is not None):
-                    raise ValueError("The box and uncovered targets could not both be identified")
+                if move and box_side is None:       # a box with nothing newly exposed simply has no packing steps
+                    raise ScenePlanError("Uncovered targets were named but no open brown box was identified")
                 steps = item_steps("d4", move, box_side)[1:]
                 self.items.extend(dict(st, status="todo", tries=0, since=0, alt=0) for st in steps)
                 self.d4_before = None
