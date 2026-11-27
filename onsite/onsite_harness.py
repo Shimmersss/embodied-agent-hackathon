@@ -79,6 +79,23 @@ HOLD_MAX_REQUESTS = int(os.environ.get("ONSITE_HOLD_MAX_REQUESTS", "16"))
 # 2026-11-27: the red roll was carried for ~30 s after the 16-request limit). These reasons wait longer.
 HOLD_MAX_HELD = int(os.environ.get("ONSITE_HOLD_MAX_HELD", "45"))
 HELD_REASONS = ("grasp", "wrong_roll")
+# Blind demos: looks at the scene (each on a fresh observation, arms held) before an unreadable card ends the run.
+SCENE_LOOKS = int(os.environ.get("ONSITE_SCENE_LOOKS", "3"))
+
+
+def head_pitch() -> float | None:
+    """Head pitch from the sensor bridge (ONSITE_SENSOR_PORT), for the operator when the scene cannot be read."""
+    port = os.environ.get("ONSITE_SENSOR_PORT")
+    if not port:
+        return None
+    try:
+        import urllib.request
+
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1) as reply:
+            head = json.load(reply).get("head") or {}
+        return head.get("pitch")
+    except (OSError, ValueError):
+        return None
 
 PICKUP_CHECK = ("The {arm} gripper has just closed on a tape roll and lifted it. Look at the {arm} wrist camera "
                 "(between the fingers) and the head camera. Which roll is held between the {arm} gripper's fingers? "
@@ -134,6 +151,7 @@ class OnsiteAgent:
         self.awaiting_design_plan = self.design_plan
         self.blind_demo = os.environ.get("AGENT_BLIND_DEMO") == "1"
         self.awaiting_scene_plan = self.blind_demo and bool(goal)
+        self.scene_failures = 0
         self.measured = None              # last observed absolute arm poses (public_v2 units), for holding still
         self.holding = None               # reason both arms are held still on this request, if any
         self.hold_requests = 0
@@ -226,6 +244,8 @@ class OnsiteAgent:
         self._pickup_result()
         if getattr(agent, "fast_recheck", False) and not getattr(agent, "done", False):
             reason = agent.hold_reason
+        if reason is None and self.awaiting_scene_plan and self.scene_failures:
+            reason = "scene_plan"
         if reason is None and self.identity is not None:
             reason = "grasp"
         if reason is None and getattr(agent, "external", None):
@@ -363,7 +383,16 @@ class OnsiteAgent:
         if out and out != self.ap.HOME:
             self.current = out
         if self.awaiting_scene_plan and (not getattr(self.agent, "items", None) or self.current == self.goal):
-            raise ValueError("The current scene did not yield a demo plan")
+            self.scene_failures += 1
+            pitch = head_pitch()
+            if self.scene_failures >= SCENE_LOOKS:
+                self.ap.log(event="scene_plan_failed", looks=self.scene_failures, head_pitch=pitch)
+                raise ValueError(f"The current scene did not yield a demo plan after {self.scene_failures} looks")
+            # Look again on the next observation with both arms held (an unread card used to end the run at once).
+            self.ap.log(event="scene_plan_retry", look=self.scene_failures, head_pitch=pitch)
+            if hasattr(self.agent, "warmup"):
+                self.agent.warmup = 1
+            return self._instruction(req)
         self.awaiting_scene_plan = False
         if self.awaiting_design_plan and (not self.agent.items or self.current == self.goal):
             raise ValueError("Read the colour card before starting the ordered task")

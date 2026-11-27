@@ -6,6 +6,10 @@
 * Prints both grippers' measured position / velocity / effort as JSON lines on stdout (decimated from 250 Hz),
   so a run can line grasp events up with the jaw signals (2026-11-27: the tactile and motor-status topics have
   no publisher; /<arm>_gripper/dynamic_joint_states is the only jaw force signal).
+* Prints both arms' estimated external wrench (/<arm>/wrench_ext_local, link6 frame) at 50 Hz, with the force also
+  rotated into base_link and minus the mean of the first second (arms at rest after homing: the estimate reads a
+  few newtons at rest). Recorded only, to set contact / held-roll thresholds later.
+* Keeps the head pitch / yaw (/head/joint_states), served in /health and /frame and printed at 2 Hz.
 
 It subscribes only; it never publishes or calls a service. It exits when stdin closes (the launcher's stop).
 
@@ -25,7 +29,8 @@ from rclpy.node import Node
 from rclpy.time import Time
 import tf2_ros
 from control_msgs.msg import DynamicJointState
-from sensor_msgs.msg import CameraInfo, CompressedImage, Image
+from geometry_msgs.msg import WrenchStamped
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image, JointState
 
 BASE = "base_link"
 DEPTH_TOPIC = "/camera_head_front/depth/image_raw"
@@ -35,6 +40,10 @@ COLOR_JPEG = "/camera_head_front/color/image_raw/compressed"
 GRIPPERS = {"left": "/left_gripper/dynamic_joint_states", "right": "/right_gripper/dynamic_joint_states"}
 TIPS = {arm: (f"{arm}_arm_gripper_left_tip_link", f"{arm}_arm_gripper_right_tip_link") for arm in GRIPPERS}
 GRIPPER_EVERY = 5          # 250 Hz -> 50 Hz on stdout
+WRENCHES = {"left": "/left_arm/wrench_ext_local", "right": "/right_arm/wrench_ext_local"}
+WRENCH_EVERY = 5           # 250 Hz -> 50 Hz
+WRENCH_BASELINE = 50       # logged samples (1 s) averaged as the at-rest offset
+HEAD = "/head/joint_states"
 
 
 def matrix(transform) -> np.ndarray:
@@ -58,6 +67,11 @@ class Bridge(Node):
         self.lock = threading.Lock()
         self.depth = self.depth_info = self.color_info = self.color = None
         self.counts = dict.fromkeys(GRIPPERS, 0)
+        self.wrench_counts = dict.fromkeys(WRENCHES, 0)
+        self.wrench_rest = {arm: [] for arm in WRENCHES}
+        self.wrench_offset = {}
+        self.head = None
+        self.head_printed = 0.0
         self.tf = tf2_ros.Buffer()
         self.listener = tf2_ros.TransformListener(self.tf, self)
         self.create_subscription(Image, DEPTH_TOPIC, self.on_depth, 2)
@@ -66,6 +80,9 @@ class Bridge(Node):
         self.create_subscription(CompressedImage, COLOR_JPEG, lambda m: setattr(self, "color", m), 2)
         for arm, topic in GRIPPERS.items():
             self.create_subscription(DynamicJointState, topic, lambda m, arm=arm: self.on_gripper(arm, m), 10)
+        for arm, topic in WRENCHES.items():
+            self.create_subscription(WrenchStamped, topic, lambda m, arm=arm: self.on_wrench(arm, m), 10)
+        self.create_subscription(JointState, HEAD, self.on_head, 10)
 
     def on_depth(self, msg):
         with self.lock:
@@ -80,6 +97,40 @@ class Bridge(Node):
                           "pos": round(values.get("position", float("nan")), 5),
                           "vel": round(values.get("velocity", float("nan")), 5),
                           "eff": round(values.get("effort", float("nan")), 4)}), flush=True)
+
+    def on_wrench(self, arm, msg):
+        self.wrench_counts[arm] += 1
+        if self.wrench_counts[arm] % WRENCH_EVERY:
+            return
+        f, t = msg.wrench.force, msg.wrench.torque
+        local = np.array([f.x, f.y, f.z])
+        rot = self.lookup(BASE, msg.header.frame_id)
+        base = None if rot is None else rot[:3, :3] @ local
+        entry = {"event": "wrench", "arm": arm, "stamp_ns": stamp_ns(msg.header),
+                 "f_local": np.round(local, 3).tolist(), "t_local": [round(t.x, 3), round(t.y, 3), round(t.z, 3)],
+                 "f_base": None if base is None else np.round(base, 3).tolist()}
+        if base is not None:
+            rest = self.wrench_rest[arm]
+            if arm not in self.wrench_offset:
+                rest.append(base)
+                if len(rest) >= WRENCH_BASELINE:
+                    self.wrench_offset[arm] = np.mean(rest, axis=0)
+                    print(json.dumps({"event": "wrench_baseline", "arm": arm,
+                                      "f_base": np.round(self.wrench_offset[arm], 3).tolist(),
+                                      "spread": np.round(np.std(rest, axis=0), 3).tolist()}), flush=True)
+            else:
+                entry["f_base_delta"] = np.round(base - self.wrench_offset[arm], 3).tolist()
+        print(json.dumps(entry), flush=True)
+
+    def on_head(self, msg):
+        joints = dict(zip(msg.name, msg.position))
+        if "head_pitch_joint" not in joints:
+            return
+        self.head = {"pitch": round(joints["head_pitch_joint"], 4), "yaw": round(joints.get("head_yaw_joint", 0.0), 4),
+                     "stamp_ns": stamp_ns(msg.header)}
+        if time.monotonic() - self.head_printed >= 0.5:
+            self.head_printed = time.monotonic()
+            print(json.dumps({"event": "head", **self.head}), flush=True)
 
     def lookup(self, target, source):
         try:
@@ -114,7 +165,8 @@ class Bridge(Node):
                  tip_left=tips.get("left", np.full(3, np.nan)), tip_right=tips.get("right", np.full(3, np.nan)),
                  stamp_ns=np.array(stamp_ns(depth.header)), served_ns=np.array(time.time_ns()),
                  color_jpeg=np.frombuffer(bytes(color.data), np.uint8) if color is not None else np.zeros(0, np.uint8),
-                 color_stamp_ns=np.array(stamp_ns(color.header) if color is not None else 0))
+                 color_stamp_ns=np.array(stamp_ns(color.header) if color is not None else 0),
+                 head_pitch=np.array(self.head["pitch"] if self.head else np.nan))
         return out.getvalue()
 
     def health(self) -> dict:
@@ -122,7 +174,8 @@ class Bridge(Node):
         return {"depth": depth is not None, "depth_info": self.depth_info is not None,
                 "color_info": self.color_info is not None,
                 "depth_age_s": None if depth is None else round(time.time() - stamp_ns(depth.header) / 1e9, 3),
-                "gripper_messages": dict(self.counts)}
+                "gripper_messages": dict(self.counts), "wrench_messages": dict(self.wrench_counts),
+                "head": self.head}
 
 
 def serve(bridge: Bridge, port: int) -> ThreadingHTTPServer:
@@ -167,7 +220,8 @@ def main():
         server.shutdown()
         bridge.destroy_node()
         rclpy.try_shutdown()
-        print(json.dumps({"event": "sensor_bridge_stopped", "gripper_messages": bridge.counts}), flush=True)
+        print(json.dumps({"event": "sensor_bridge_stopped", "gripper_messages": bridge.counts,
+                          "wrench_messages": bridge.wrench_counts}), flush=True)
 
 
 if __name__ == "__main__":

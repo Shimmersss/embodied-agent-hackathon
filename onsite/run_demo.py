@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import time
 
 
 HERE = Path(__file__).resolve().parent
+SCENE_LOOKS = int(os.environ.get("ONSITE_SCENE_LOOKS", "3"))
 DEMO_GOALS = {
     "demo1": ("Read the colour card from top to bottom. Put the matching tape rolls into the brown box "
               "in that order, each entirely below the rim. Leave unrelated objects in place."),
@@ -84,6 +86,30 @@ def home_robot(args, run_dir):
     print("机器人已在零位。", flush=True)
 
 
+HOME_PITCH = 0.40          # head pitch (rad) after the official homing on EX001, 2026-11-27; the card read there
+PITCH_TOLERANCE = 0.08     # ~4.6 degrees
+
+
+def report_head(port):
+    """Print the head pitch at the start; warn when it is far from the pitch the card was read at."""
+    import json
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as reply:
+            head = json.load(reply).get("head") or {}
+    except (OSError, ValueError):
+        head = {}
+    pitch = head.get("pitch")
+    if pitch is None:
+        print("未读到头部俯仰角。", flush=True)
+    elif abs(pitch - HOME_PITCH) > PITCH_TOLERANCE:
+        print(f"头部俯仰 {pitch:.3f} rad，与回零后的 {HOME_PITCH:.2f} rad 相差较大，色卡和道具可能不完整在画面内。",
+              flush=True)
+    else:
+        print(f"头部俯仰 {pitch:.3f} rad。", flush=True)
+
+
 SENSOR_COMMAND = 'source /opt/xr/bot/setup.bash >/dev/null 2>&1; exec python3 -u -c "$1" "$2"'
 
 
@@ -109,7 +135,8 @@ def start_sensors(args, run_dir, env):
                     reply.read()
                 env["ONSITE_SENSOR_PORT"] = str(port)
                 env.setdefault("ONSITE_ARM_HINT", "1")
-                print(f"头部深度和夹爪记录已接入（端口 {port}）。", flush=True)
+                print(f"头部深度、夹爪和外力记录已接入（端口 {port}）。", flush=True)
+                report_head(port)
                 return bridge
         except (OSError, ValueError):
             pass
@@ -168,6 +195,11 @@ def run_demo(args, goal, run_dir, env):
                         if '"event": "complete"' in events:
                             outcome = "Agent 判定完成"
                             break
+                        if '"event": "scene_plan_failed"' in events:
+                            match = re.search(r'"event": "scene_plan_failed".*?"head_pitch": ([-0-9.]+|null)', events)
+                            pitch = f"，头部俯仰 {match.group(1)} rad" if match and match.group(1) != "null" else ""
+                            raise RuntimeError(f"连续 {SCENE_LOOKS} 次没有从画面得出计划（多为色卡未读出{pitch}），"
+                                               f"本轮未开始任务动作。请检查摆位与头部角度后重开，详见 {relay_path}")
                         if "Harness failed:" in events or relay.poll() is not None:
                             raise RuntimeError(f"中继会话中断，请查看 {relay_path}")
                         if "Connection closed;" in events:

@@ -340,6 +340,46 @@ class BlindDemoTests(unittest.TestCase):
         self.assertEqual(a.step(observation(), a.goal), "put the black tape roll into the brown box")
         self.assertLess(time.monotonic() - t0, 0.5)
 
+    def scene_stub(self, plan_on_look):
+        from unittest.mock import patch
+
+        class Stub:
+            def __init__(self):
+                self.items, self.done, self.warmup, self.looks = [], False, 1, 0
+
+            def instruction_for(self, req, idle):
+                if self.warmup:
+                    self.warmup = 0
+                    self.looks += 1
+                    if self.looks == plan_on_look:
+                        self.items = [{"c": "black"}]
+                        return "put the black tape roll into the brown box"
+                return req["instruction"]
+
+        with patch.dict(os.environ, {"AGENT_BLIND_DEMO": "1"}), patch.object(agent_proxy, "make_agent", lambda g: Stub()):
+            a = oh.OnsiteAgent(agent_proxy)
+            a.reset("Put the tape roll into the brown box.")
+        self.addCleanup(a.pool.shutdown, wait=True, cancel_futures=True)
+        return a
+
+    def test_an_unread_scene_is_looked_at_again_with_the_arms_held(self):
+        a = self.scene_stub(plan_on_look=3)
+        for look in (1, 2):
+            self.assertEqual(a.step(observation(), a.goal), a.goal)
+            self.assertEqual((a.scene_failures, a.holding), (look, "scene_plan"))
+            held = unpack(a.guard_reply(reply(moving=True)))["actions"]["left_ee"]["position"]
+            np.testing.assert_allclose(held, np.tile([0.30, 0.27, 0.18], (32, 1)))
+        self.assertEqual(a.step(observation(), a.goal), "put the black tape roll into the brown box")
+        self.assertFalse(a.awaiting_scene_plan)
+        self.assertIsNone(a.holding)
+
+    def test_the_run_ends_after_the_last_unread_look(self):
+        a = self.scene_stub(plan_on_look=99)
+        a.step(observation(), a.goal)
+        a.step(observation(), a.goal)
+        with self.assertRaisesRegex(ValueError, "after 3 looks"):
+            a.step(observation(), a.goal)
+
     def test_a_scene_plan_error_still_ends_the_run(self):
         from agent_struct import ScenePlanError
 
