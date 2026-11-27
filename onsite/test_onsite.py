@@ -459,6 +459,17 @@ class HoldTests(unittest.TestCase):
         self.assertEqual(a.holding, "wrong_roll")
         self.assertGreater(oh.HOLD_MAX_HELD, oh.HOLD_MAX_REQUESTS)
 
+    def test_pick_first_leaves_the_box_out_of_the_pickup_command(self):
+        from unittest.mock import patch
+
+        command = "put the light purple tape roll flat inside the brown box, below the rim, and release it"
+        for flag, expected in (("1", "pick up the light purple tape roll"), ("", command)):
+            with patch.dict(os.environ, {"AGENT_PICK_FIRST": flag}):
+                a = oh.OnsiteAgent(agent_proxy, grasp_feedback=True, guard_actions=True)
+            self.addCleanup(a.pool.shutdown, wait=False)
+            req = a.to_agent_request(observation(g=0.6))
+            self.assertEqual(a.feedback.instruction_for(command, req), expected, flag)
+
     def test_head_depth_arm_choice_holds_then_names_the_gripper(self):
         class Arms:
             pending, arm, targets = True, None, []

@@ -131,8 +131,12 @@ class OnsiteAgent:
         self.ap = agent_module
         self.fast_wait = fast_wait
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        self.feedback = (GraspFeedback(agent_module.log, inline_pickup=guard_actions, recover_release=guard_actions)
-                         if grasp_feedback else None)
+        # AGENT_PICK_FIRST (on in run_demo): the pickup phase says only "pick up the X". Real Demo1 run 5: with the
+        # whole "put the light purple roll into the brown box" command the left gripper went for the box and closed
+        # empty three times next to it.
+        pick_first = os.environ.get("AGENT_PICK_FIRST") == "1"
+        self.feedback = (GraspFeedback(agent_module.log, inline_pickup=guard_actions and not pick_first,
+                                       recover_release=guard_actions) if grasp_feedback else None)
         self.reason = ""
         self.reset(None)
 

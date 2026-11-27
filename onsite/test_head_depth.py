@@ -1,9 +1,12 @@
 """Offline checks of head_depth.py on a synthetic head RGB-D scene (no robot, no DeepSeek).
 Run: python -m unittest -v test_head_depth.py   (from this directory)"""
+import base64
+import io
 import time
 import unittest
 
 import numpy as np
+from PIL import Image, ImageDraw
 
 import head_depth as hd
 
@@ -25,6 +28,21 @@ def scene(box, height=0.03, tips=((0.4, 0.3, 0.3), (0.4, -0.3, 0.3))):
     return {"depth_mm": np.round(depth * 1000).astype(np.uint16), "depth_k": DEPTH_K, "color_k": COLOR_K,
             "color_d": np.zeros(8), "base_from_depth": BASE_FROM_DEPTH, "color_from_depth": np.eye(4),
             "tip_left": np.array(tips[0]), "tip_right": np.array(tips[1])}
+
+
+ROLL_BOX = (300, 380, 420, 470)
+CARDBOARD_BOX = (60, 380, 200, 600)
+
+
+def head_jpeg():
+    """White table, a light purple ring at ROLL_BOX, a cardboard box at CARDBOARD_BOX (colours from the head camera)."""
+    image = Image.new("RGB", (1280, 720), (226, 228, 226))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle(CARDBOARD_BOX, fill=(176, 132, 88))
+    draw.ellipse((318, 383, 402, 467), outline=(112, 40, 150), width=16)
+    out = io.BytesIO()
+    image.save(out, "JPEG", quality=92)
+    return base64.b64encode(out.getvalue()).decode()
 
 
 class HeadDepthTests(unittest.TestCase):
@@ -53,6 +71,35 @@ class HeadDepthTests(unittest.TestCase):
         self.assertIsNone(point)
         self.assertEqual(info["raised_points"], 0)
 
+    def test_box_check_needs_the_roll_colour_and_white_table(self):
+        image = head_jpeg()
+        self.assertTrue(hd.box_check(image, ROLL_BOX, "light purple tape roll")[0])
+        ok, shares = hd.box_check(image, (90, 420, 170, 560), "light purple tape roll")   # inside the brown box
+        self.assertFalse(ok)
+        self.assertEqual(shares["white_share"], 0.0)
+        ok, shares = hd.box_check(image, (90, 420, 170, 560), "earth-yellow tape roll")
+        self.assertFalse(ok)                                   # cardboard looks earth-yellow but shows no table
+        self.assertGreater(shares["colour_share"], 0.5)
+        self.assertFalse(hd.box_check(image, (700, 100, 800, 200), "black tape roll")[0])   # empty table
+
+    def test_a_rejected_box_is_asked_again_once(self):
+        frame = scene(ROLL_BOX)
+        answers, logs = [(90, 420, 170, 560), ROLL_BOX], []
+
+        def ground(llm, image, target, avoid=None):
+            answers_seen.append(avoid)
+            return answers.pop(0)
+
+        answers_seen = []
+        selector = hd.ArmSelector(lambda **e: logs.append(e), 0, lambda: None, ground=ground,
+                                  fetch_frame=lambda port: frame)
+        self.assertEqual(selector._choose("light purple tape roll", head_jpeg()), "left")
+        self.assertEqual(answers_seen, [None, (90, 420, 170, 560)])            # the second ask names the bad box
+        answers[:] = [(90, 420, 170, 560), (700, 100, 800, 200)]
+        self.assertIsNone(selector._choose("light purple tape roll", head_jpeg()))
+        self.assertEqual(logs[-1]["status"], "box_rejected")
+        self.assertEqual(len(logs[-1]["rejected"]), 2)
+
     def test_with_arm_keeps_the_command_and_names_the_gripper(self):
         self.assertEqual(hd.with_arm("put the light purple tape roll into the brown box", "left"),
                          "Use the left gripper to put the light purple tape roll into the brown box")
@@ -63,14 +110,14 @@ class HeadDepthTests(unittest.TestCase):
         box = (300, 380, 420, 470)
         calls, logs = [], []
 
-        def ground(llm, image, target):
+        def ground(llm, image, target, avoid=None):
             calls.append(target)
             time.sleep(0.2)
             return box
 
         selector = hd.ArmSelector(lambda **e: logs.append(e), 0, lambda: None, ground=ground,
                                   fetch_frame=lambda port: scene(box))
-        selector.update("light purple tape roll", "aW1hZ2U=")
+        selector.update("light purple tape roll", head_jpeg())
         self.assertTrue(selector.pending)
         self.assertIsNone(selector.arm)
         time.sleep(0.4)
