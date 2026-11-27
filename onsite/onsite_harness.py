@@ -116,6 +116,14 @@ class OnsiteAgent:
         self.hold_requests = 0
         self.hold_expired = False
         self.carried = False              # the grasp feedback's carry state on the previous request
+        self.arms = None                  # ONSITE_SENSOR_PORT + ONSITE_ARM_HINT: head-depth choice of the gripper
+        port = os.environ.get("ONSITE_SENSOR_PORT")
+        if goal and port and os.environ.get("ONSITE_ARM_HINT") == "1":
+            from deepseek import DeepSeek
+            from head_depth import ArmSelector
+
+            model = os.environ.get("AGENT_MODEL", "deepseek-flash")
+            self.arms = ArmSelector(self.ap.log, int(port), lambda: DeepSeek(model, timeout=30))
         if self.feedback is not None:
             self.feedback.reset()
 
@@ -127,6 +135,13 @@ class OnsiteAgent:
             if carry and not self.carried:
                 self._pickup_confirmed(req)
             self.carried = carry
+        if self.arms is not None:
+            from head_depth import with_arm
+
+            target = target_of(self.current) if supported_task(self.goal or "") else None
+            self.arms.update(target, (req.get("views") or {}).get("camera_front"))
+            if target and self.arms.arm:
+                instruction = with_arm(instruction, self.arms.arm)
         self._update_hold()
         return instruction
 
@@ -154,6 +169,8 @@ class OnsiteAgent:
         reason = None
         if getattr(agent, "fast_recheck", False) and not getattr(agent, "done", False):
             reason = agent.hold_reason or ("grasp" if agent.grasp_check_requests > agent.grasp_checks_done else None)
+        if reason is None and self.arms is not None and self.arms.pending:
+            reason = "arm_select"
         if reason is None:
             if self.holding:
                 self.ap.log(event="onsite_hold_end", reason=self.holding, requests=self.hold_requests)

@@ -413,6 +413,27 @@ class HoldTests(unittest.TestCase):
         a._update_hold()
         self.assertEqual(a.holding, "placement")
 
+    def test_head_depth_arm_choice_holds_then_names_the_gripper(self):
+        class Arms:
+            pending, arm, targets = True, None, []
+
+            def update(self, target, image):
+                self.targets.append(target)
+
+        a = self.agent()
+        a.goal = "Put the tape rolls into the brown box in the card order."
+        a.current = "put the red tape roll flat inside the brown box"
+        a.arms = Arms()
+        req = a.to_agent_request(observation())
+        self.assertEqual(a._instruction(req), "put the red tape roll flat inside the brown box")
+        self.assertEqual((a.holding, a.arms.targets), ("arm_select", ["red tape roll"]))
+        a.arms.pending, a.arms.arm = False, "left"
+        self.assertEqual(a._instruction(req), "Use the left gripper to put the red tape roll flat inside the brown box")
+        self.assertIsNone(a.holding)
+        a.current = "put the red tape roll back on the table"        # a correction names no pickup target
+        self.assertEqual(a._instruction(req), "put the red tape roll back on the table")
+        self.assertIsNone(a.arms.targets[-1])
+
     def test_a_confirmed_pickup_asks_the_agent_which_roll_is_held(self):
         from types import SimpleNamespace
 

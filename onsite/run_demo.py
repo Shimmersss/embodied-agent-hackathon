@@ -55,6 +55,58 @@ def client_command(args, goal):
     ]
 
 
+SENSOR_COMMAND = 'source /opt/xr/bot/setup.bash >/dev/null 2>&1; exec python3 -u -c "$1" "$2"'
+
+
+def start_sensors(args, run_dir, env):
+    """Start the read-only sensor bridge in the robot container; on success the relay gets head depth for choosing
+    the gripper and the run keeps a 50 Hz record of both jaws. Without it the run goes on without arm hints."""
+    import json
+    import urllib.request
+
+    port = args.port + 10
+    script = (HERE / "sensor_bridge.py").read_text()
+    out = (run_dir / "sensor_bridge.jsonl").open("w")
+    err = (run_dir / "sensor_bridge.log").open("w")
+    bridge = subprocess.Popen(["docker", "exec", "-i", args.container, "bash", "-c", SENSOR_COMMAND, "_", script,
+                               str(port)], stdin=subprocess.PIPE, stdout=out, stderr=err, start_new_session=True)
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline and bridge.poll() is None:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1) as reply:
+                health = json.load(reply)
+            if health.get("depth") and health.get("depth_info") and health.get("color_info"):
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/frame", timeout=2) as reply:
+                    reply.read()
+                env["ONSITE_SENSOR_PORT"] = str(port)
+                env.setdefault("ONSITE_ARM_HINT", "1")
+                print(f"头部深度和夹爪记录已接入（端口 {port}）。", flush=True)
+                return bridge
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.5)
+    print(f"头部深度未就绪，本轮不指定手臂。请查看 {run_dir / 'sensor_bridge.log'}", flush=True)
+    stop_sensors(bridge)
+    return None
+
+
+def stop_sensors(bridge):
+    if bridge is None:
+        return
+    try:
+        bridge.stdin.close()
+    except BrokenPipeError:
+        pass
+    try:
+        bridge.wait(timeout=8)
+    except subprocess.TimeoutExpired:
+        bridge.terminate()
+        try:
+            bridge.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            bridge.kill()
+
+
 def run_demo(args, goal, run_dir, env):
     relay_command = [
         sys.executable, str(HERE / "onsite_harness.py"), "--host", "127.0.0.1",
@@ -126,9 +178,11 @@ def main():
     parser.add_argument("--seconds", type=int, default=480, help="client time limit in seconds (default: 480)")
     parser.add_argument("--port", type=int, default=8002, help="dedicated loopback relay port (default: 8002)")
     parser.add_argument("--container", default="ex001_client-robot_client-1")
+    parser.add_argument("--no-sensors", action="store_true",
+                        help="do not start the head-depth / gripper sensor bridge (no arm hints)")
     args = parser.parse_args()
-    if args.seconds <= 0 or not 1 <= args.port <= 65535:
-        parser.error("--seconds must be positive and --port must be between 1 and 65535")
+    if args.seconds <= 0 or not 1 <= args.port <= 65525:
+        parser.error("--seconds must be positive and --port must be between 1 and 65525")
     goal = DEMO_GOALS[args.demo]
     print(f"{args.demo.upper()}\n{goal}", flush=True)
     if args.dry_run:
@@ -153,7 +207,11 @@ def main():
         for name, value in (("AGENT_FAST_RECHECK", "1"), ("DEEPSEEK_TIMEOUT", "30"), ("DEEPSEEK_RETRIES", "2")):
             env.setdefault(name, value)
         print(f"本轮日志位于 {run_dir}", flush=True)
-        run_demo(args, goal, run_dir, env)
+        sensors = None if args.no_sensors else start_sensors(args, run_dir, env)
+        try:
+            run_demo(args, goal, run_dir, env)
+        finally:
+            stop_sensors(sensors)
         return 0
     except KeyboardInterrupt:
         print("\n已请求停止。请在 WebUI 确认本轮已结束。", file=sys.stderr)
