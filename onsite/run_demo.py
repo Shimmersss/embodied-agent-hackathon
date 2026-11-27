@@ -134,7 +134,9 @@ def start_sensors(args, run_dir, env):
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/frame", timeout=2) as reply:
                     reply.read()
                 env["ONSITE_SENSOR_PORT"] = str(port)
-                env.setdefault("ONSITE_ARM_HINT", "1")
+                # Naming the gripper is opt-in: in real Demo1 runs 3-6 WALL-X used the named gripper for about half of
+                # the rolls, and in run 6 the named left arm stopped mid-air while the right one went for another roll.
+                env.setdefault("ONSITE_ARM_HINT", "1" if args.arm_hint else "0")
                 print(f"头部深度、夹爪和外力记录已接入（端口 {port}）。", flush=True)
                 report_head(port)
                 return bridge
@@ -241,6 +243,8 @@ def main():
     parser.add_argument("--container", default="ex001_client-robot_client-1")
     parser.add_argument("--no-home", action="store_true",
                         help="skip the official homing before the run (the robot must already be at home)")
+    parser.add_argument("--arm-hint", action="store_true",
+                        help="name the gripper from head depth in each pickup command (off by default)")
     parser.add_argument("--no-sensors", action="store_true",
                         help="do not start the head-depth / gripper sensor bridge (no arm hints)")
     args = parser.parse_args()
