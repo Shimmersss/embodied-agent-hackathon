@@ -533,4 +533,72 @@ with patch.dict(os.environ, {"AGENT_BLIND_DEMO": "1"}):
         a.instruction_for({"instruction": D1, "views": {"camera_front": "Yg=="}}, False)
         assert bool(a.items) == absent
 
+# AGENT_FAST_RECHECK (real Demo1, 2026-11-27): a first "placed" or "holding a later roll" verdict asks the relay to
+# hold still and is re-checked on the very next request; a confirmed pickup also gets a check of which roll is held.
+with patch.dict(os.environ, {"AGENT_FAST_RECHECK": "1"}):
+    req = {"instruction": D1, "views": {"camera_front": "x"}, "state": state()}
+
+    def first_yes(ids, n):
+        return {"cur": n >= 2, "free": True, "fallen": False}
+
+    def until(a, fake, cond, limit=20):
+        for _ in range(limit):
+            if cond():
+                return
+            a.instruction_for(req, False)
+        raise AssertionError("condition not reached")
+
+    ap, a, fake = load({"items": ["red", "black"]}, first_yes, ["red", "black"])
+    ap.VERIFY_EVERY = 6
+    checks = lambda: fake.systems.count("check")                     # noqa: E731
+    a.instruction_for(req, False)                                    # plan
+    until(a, fake, lambda: checks() == 2)                            # the second regular look says "placed"
+    assert a.hold_reason == "placement", a.hold_reason
+    a.instruction_for(req, False)                                    # confirmed on the next request, not 6 later
+    assert checks() == 3 and a.hold_reason is None and a.items[0]["status"] == "done", (checks(), a.hold_reason)
+
+    def wrong_roll(ids, n):
+        return {"cur": False, "free": True, "fallen": False, "holds1": n == 1}
+
+    ap, a, fake = load({"items": ["red", "black"]}, wrong_roll, ["red", "black"])
+    ap.VERIFY_EVERY = 6
+    a.instruction_for(req, False)
+    until(a, fake, lambda: fake.systems.count("check") == 1)        # a regular look sees black held once
+    assert a.hold_reason == "wrong_roll", a.hold_reason
+    sent = a.instruction_for(req, False)                             # the next request looks again: no longer held
+    assert a.hold_reason is None and not sent.startswith("put the black tape roll back"), sent
+
+    # The relay's pickup check is decisive: one verdict puts a later roll back at once, no second regular check.
+    ap, a, fake = load({"items": ["red", "black"]}, lambda ids, n: {"cur": False, "free": True}, ["red", "black"])
+    ap.VERIFY_EVERY = 6
+    a.instruction_for(req, False)
+    a.external.append(("wrong_roll", "black"))
+    sent = a.instruction_for(req, False)
+    assert sent == "put the black tape roll back on the table" and a.fix_kind == "order", (sent, a.fix_kind)
+    assert fake.systems.count("check") == 0 and not a.external
+    a.fix = a.fix_kind = a.fix_colour = None
+    a.external += [("wrong_roll", "red"), ("wrong_roll", "green")]  # the current roll / an unknown colour: no change
+    assert a.instruction_for(req, False) == a.command() and a.fix is None and not a.external
+
+    # A check reply without answers is a failed check, not "no" to every question.
+    ap, a, fake = load({"items": ["red"]}, lambda ids, n: {}, ["red"])
+    fake.ask_json = lambda system, content, **kw: {"seen": None} if "yes / no questions" in system else {}
+    a.items = [dict(c="red", status="todo", tries=0, since=0, alt=0, cmds=["put the red tape roll into the brown box"],
+                    q="?")]
+    a.task, a.demo, a.checked_demo, a.warmup = D1, "d1", True, 0
+    try:
+        a.check({"camera_front": "x"})
+    except ValueError as exc:
+        assert "without answers" in str(exc)
+    else:
+        raise AssertionError("an empty check reply was accepted")
+
+with patch.dict(os.environ, {"AGENT_FAST_RECHECK": ""}):
+    ap, a, fake = load({"items": ["red", "black"]}, first_yes, ["red", "black"])
+    ap.VERIFY_EVERY = 6
+    a.instruction_for(req, False)
+    for _ in range(13):
+        a.instruction_for(req, False)
+    assert a.hold_reason is None and fake.systems.count("check") == 2, fake.systems.count("check")   # default unchanged
+
 print("STRUCT OK")

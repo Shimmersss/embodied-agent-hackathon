@@ -47,9 +47,15 @@ def parse_json(text: str) -> dict:
     return json.loads(m.group(0))
 
 
+# DEEPSEEK_TIMEOUT / DEEPSEEK_RETRIES cap one call (on site: a stalled check otherwise leaves WALL-X on an old
+# command for minutes; 2026-11-27 Demo1 checks took 68-120 s). Unset: the caller's values.
+TIMEOUT_CAP = float(os.environ["DEEPSEEK_TIMEOUT"]) if os.environ.get("DEEPSEEK_TIMEOUT") else None
+RETRIES_CAP = int(os.environ["DEEPSEEK_RETRIES"]) if os.environ.get("DEEPSEEK_RETRIES") else None
+
+
 class DeepSeek:
     def __init__(self, model: str = "deepseek-flash", timeout: float = 90.0):
-        self.model, self.timeout = model, timeout
+        self.model, self.timeout = model, min(timeout, TIMEOUT_CAP) if TIMEOUT_CAP else timeout
         self.key = _key()
         self.calls = 0
         self.seconds = 0.0
@@ -62,6 +68,8 @@ class DeepSeek:
             body["temperature"] = float(TEMPERATURE) if TEMPERATURE else temperature
         data = json.dumps(body).encode()
         last = None
+        if RETRIES_CAP:
+            retries = min(retries, RETRIES_CAP)
         for attempt in range(retries):
             req = urllib.request.Request(API, data, {"Content-Type": "application/json",
                                                      "Authorization": "Bearer " + self.key})
@@ -82,6 +90,8 @@ class DeepSeek:
                 return text
             except (urllib.error.URLError, TimeoutError, KeyError, json.JSONDecodeError) as exc:
                 last = exc
+                print(json.dumps({"event": "llm_attempt_failed", "attempt": attempt + 1, "error": type(exc).__name__,
+                                  "s": round(time.time() - t0, 1), "t": round(time.time(), 3)}), flush=True)
                 time.sleep(2 * (attempt + 1))
         raise RuntimeError(f"DeepSeek call failed after {retries} tries: {last!r}")
 

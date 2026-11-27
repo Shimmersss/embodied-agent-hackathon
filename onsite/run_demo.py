@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import time
 
 
 HERE = Path(__file__).resolve().parent
+SCENE_LOOKS = int(os.environ.get("ONSITE_SCENE_LOOKS", "3"))
 DEMO_GOALS = {
     "demo1": ("Read the colour card from top to bottom. Put the matching tape rolls into the brown box "
               "in that order, each entirely below the rim. Leave unrelated objects in place."),
@@ -55,6 +57,112 @@ def client_command(args, goal):
     ]
 
 
+HOME_COMMAND = r"""
+source /opt/xr/bot/setup.bash >/dev/null 2>&1
+at_home() { timeout 10 ros2 service call /realtime_controller_manager/is_robot_at_home protocol/srv/RequestIsAtHome "{}" 2>&1 | grep -oE "res=(True|False)"; }
+if [ "$(at_home)" = res=True ]; then echo "already at home"; exit 0; fi
+if pgrep -f "[i]nfer_session|[s]tart_ex001" >/dev/null; then echo "an inference session is running"; exit 3; fi
+echo "requesting the official application homing"
+reply=$(timeout 60 ros2 service call /application/request/homing protocol/srv/RequestHoming "{}" 2>&1)
+echo "$reply" | grep -E "res=" || true
+echo "$reply" | grep -q "res=True, error_code=0" || { echo "homing was not accepted"; exit 4; }
+for i in $(seq 1 45); do
+    if [ "$(at_home)" = res=True ]; then echo "at home"; exit 0; fi
+    sleep 2
+done
+echo "home not reached within 90 s"; exit 5
+"""
+
+
+def home_robot(args, run_dir):
+    """Official application homing in the robot container, then wait until the controller reports home."""
+    log = run_dir / "homing.log"
+    print("正在回零……", flush=True)
+    with log.open("w") as out:
+        done = subprocess.run(["docker", "exec", args.container, "bash", "-c", HOME_COMMAND], stdout=out,
+                              stderr=subprocess.STDOUT, timeout=180)
+    if done.returncode:
+        raise RuntimeError(f"回零未完成，本轮不启动。请查看 {log}")
+    print("机器人已在零位。", flush=True)
+
+
+HOME_PITCH = 0.40          # head pitch (rad) after the official homing on EX001, 2026-11-27; the card read there
+PITCH_TOLERANCE = 0.08     # ~4.6 degrees
+
+
+def report_head(port):
+    """Print the head pitch at the start; warn when it is far from the pitch the card was read at."""
+    import json
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as reply:
+            head = json.load(reply).get("head") or {}
+    except (OSError, ValueError):
+        head = {}
+    pitch = head.get("pitch")
+    if pitch is None:
+        print("未读到头部俯仰角。", flush=True)
+    elif abs(pitch - HOME_PITCH) > PITCH_TOLERANCE:
+        print(f"头部俯仰 {pitch:.3f} rad，与回零后的 {HOME_PITCH:.2f} rad 相差较大，色卡和道具可能不完整在画面内。",
+              flush=True)
+    else:
+        print(f"头部俯仰 {pitch:.3f} rad。", flush=True)
+
+
+SENSOR_COMMAND = 'source /opt/xr/bot/setup.bash >/dev/null 2>&1; exec python3 -u -c "$1" "$2"'
+
+
+def start_sensors(args, run_dir, env):
+    """Start the read-only sensor bridge in the robot container; on success the relay gets head depth for choosing
+    the gripper and the run keeps a 50 Hz record of both jaws. Without it the run goes on without arm hints."""
+    import json
+    import urllib.request
+
+    port = args.port + 10
+    script = (HERE / "sensor_bridge.py").read_text()
+    out = (run_dir / "sensor_bridge.jsonl").open("w")
+    err = (run_dir / "sensor_bridge.log").open("w")
+    bridge = subprocess.Popen(["docker", "exec", "-i", args.container, "bash", "-c", SENSOR_COMMAND, "_", script,
+                               str(port)], stdin=subprocess.PIPE, stdout=out, stderr=err, start_new_session=True)
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline and bridge.poll() is None:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1) as reply:
+                health = json.load(reply)
+            if health.get("depth") and health.get("depth_info") and health.get("color_info"):
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/frame", timeout=2) as reply:
+                    reply.read()
+                env["ONSITE_SENSOR_PORT"] = str(port)
+                env.setdefault("ONSITE_ARM_HINT", "1")
+                print(f"头部深度、夹爪和外力记录已接入（端口 {port}）。", flush=True)
+                report_head(port)
+                return bridge
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.5)
+    print(f"头部深度未就绪，本轮不指定手臂。请查看 {run_dir / 'sensor_bridge.log'}", flush=True)
+    stop_sensors(bridge)
+    return None
+
+
+def stop_sensors(bridge):
+    if bridge is None:
+        return
+    try:
+        bridge.stdin.close()
+    except BrokenPipeError:
+        pass
+    try:
+        bridge.wait(timeout=8)
+    except subprocess.TimeoutExpired:
+        bridge.terminate()
+        try:
+            bridge.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            bridge.kill()
+
+
 def run_demo(args, goal, run_dir, env):
     relay_command = [
         sys.executable, str(HERE / "onsite_harness.py"), "--host", "127.0.0.1",
@@ -78,16 +186,24 @@ def run_demo(args, goal, run_dir, env):
                 client = subprocess.Popen(client_command(args, goal), stdin=subprocess.PIPE,
                                           stdout=client_log, stderr=subprocess.STDOUT,
                                           start_new_session=True)
-                outcome = "官方客户端已结束"
+                outcome = "官方客户端已结束（到达时限或在 WebUI 停止）"
+                events = ""
                 try:
                     print("已启动。按 Ctrl+C 可请求正常停止。", flush=True)
                     while True:
-                        events = relay_tail.read()
+                        events = events[-4096:] + relay_tail.read()     # a marker may straddle two reads
                         if '"event": "complete"' in events:
                             outcome = "Agent 判定完成"
                             break
-                        if "Harness failed:" in events or "Connection closed;" in events or relay.poll() is not None:
+                        if '"event": "scene_plan_failed"' in events:
+                            match = re.search(r'"event": "scene_plan_failed".*?"head_pitch": ([-0-9.]+|null)', events)
+                            pitch = f"，头部俯仰 {match.group(1)} rad" if match and match.group(1) != "null" else ""
+                            raise RuntimeError(f"连续 {SCENE_LOOKS} 次没有从画面得出计划（多为色卡未读出{pitch}），"
+                                               f"本轮未开始任务动作。请检查摆位与头部角度后重开，详见 {relay_path}")
+                        if "Harness failed:" in events or relay.poll() is not None:
                             raise RuntimeError(f"中继会话中断，请查看 {relay_path}")
+                        if "Connection closed;" in events:
+                            break           # the client closed the session itself: its time limit or a WebUI stop
                         if client.poll() is not None:
                             break
                         time.sleep(0.2)
@@ -104,7 +220,7 @@ def run_demo(args, goal, run_dir, env):
             if client.returncode or "[infer-session] done" not in client_output:
                 raise RuntimeError(f"未确认客户端正常 STOP/CLOSE，请检查 WebUI 和 {client_path}")
             if outcome != "Agent 判定完成":
-                raise RuntimeError(f"运行已停止，Agent 未报告完成。请查看 {relay_path}")
+                raise RuntimeError(f"{outcome}，Agent 未报告完成。请查看 {relay_path}")
             print(f"{outcome}，官方客户端已正常停止。")
         finally:
             if relay.poll() is None:
@@ -123,9 +239,13 @@ def main():
     parser.add_argument("--seconds", type=int, default=480, help="client time limit in seconds (default: 480)")
     parser.add_argument("--port", type=int, default=8002, help="dedicated loopback relay port (default: 8002)")
     parser.add_argument("--container", default="ex001_client-robot_client-1")
+    parser.add_argument("--no-home", action="store_true",
+                        help="skip the official homing before the run (the robot must already be at home)")
+    parser.add_argument("--no-sensors", action="store_true",
+                        help="do not start the head-depth / gripper sensor bridge (no arm hints)")
     args = parser.parse_args()
-    if args.seconds <= 0 or not 1 <= args.port <= 65535:
-        parser.error("--seconds must be positive and --port must be between 1 and 65535")
+    if args.seconds <= 0 or not 1 <= args.port <= 65525:
+        parser.error("--seconds must be positive and --port must be between 1 and 65525")
     goal = DEMO_GOALS[args.demo]
     print(f"{args.demo.upper()}\n{goal}", flush=True)
     if args.dry_run:
@@ -140,20 +260,34 @@ def main():
             parser.error(f"找不到可读取的 {name} 文件，请检查 {path}")
         env[name] = str(path)
     try:
-        input("确认 WebUI 已结束上一轮、机器人已复位且本轮随机场景已摆好，按 Enter 开始。")
+        input("确认 WebUI 已结束上一轮、本轮场景已摆好、工作区无人，按 Enter 回零并开始。"
+              if not args.no_home else "确认 WebUI 已结束上一轮、机器人已复位且本轮随机场景已摆好，按 Enter 开始。")
         runs = HERE / "runs"
         runs.mkdir(exist_ok=True)
         run_dir = Path(tempfile.mkdtemp(prefix=time.strftime(f"%Y%m%d_%H%M%S_{args.demo}_"), dir=runs))
         env.update(AGENT_VARIANT="struct", AGENT_STRUCT_DEMOS="all", AGENT_BLIND_DEMO="1", AGENT_DIR=str(run_dir),
                    AGENT_NO_HOME="1", AGENT_WARMUP_CHUNKS="1", AGENT_DONE_FILE="")
+        # Hold both arms while a first verdict is re-checked, and bound each DeepSeek call (real Demo1 run, 2026-11-27).
+        for name, value in (("AGENT_FAST_RECHECK", "1"), ("AGENT_JAW_CHECK", "1"), ("DEEPSEEK_TIMEOUT", "30"),
+                            ("DEEPSEEK_RETRIES", "2")):
+            env.setdefault(name, value)
         print(f"本轮日志位于 {run_dir}", flush=True)
-        run_demo(args, goal, run_dir, env)
+        if not args.no_home:
+            home_robot(args, run_dir)
+        sensors = None if args.no_sensors else start_sensors(args, run_dir, env)
+        try:
+            run_demo(args, goal, run_dir, env)
+        finally:
+            stop_sensors(sensors)
         return 0
     except KeyboardInterrupt:
         print("\n已请求停止。请在 WebUI 确认本轮已结束。", file=sys.stderr)
         return 130
+    except subprocess.TimeoutExpired:
+        print("启动或运行中断。回零超时，本轮未启动。", file=sys.stderr)
+        return 1
     except (EOFError, OSError, RuntimeError) as exc:
-        print(f"启动或运行中断。{exc}", file=sys.stderr)
+        print(f"启动或运行中断。{exc or type(exc).__name__}", file=sys.stderr)
         return 1
 
 

@@ -72,6 +72,51 @@ def b64(image) -> str:
     return s.split(",", 1)[1] if s.startswith("data:") else s
 
 
+# AGENT_FAST_RECHECK: at most this many consecutive requests keep both arms still while a first verdict is re-checked
+# (a stalled DeepSeek must not freeze the run; 2026-11-27 checks took up to 120 s).
+HOLD_MAX_REQUESTS = int(os.environ.get("ONSITE_HOLD_MAX_REQUESTS", "16"))
+# With a roll in the gripper, releasing the hold early lets WALL-X carry a possibly wrong roll on (real Demo1,
+# 2026-11-27: the red roll was carried for ~30 s after the 16-request limit). These reasons wait longer.
+HOLD_MAX_HELD = int(os.environ.get("ONSITE_HOLD_MAX_HELD", "45"))
+HELD_REASONS = ("grasp", "wrong_roll")
+# Blind demos: looks at the scene (each on a fresh observation, arms held) before an unreadable card ends the run.
+SCENE_LOOKS = int(os.environ.get("ONSITE_SCENE_LOOKS", "3"))
+
+
+def head_pitch() -> float | None:
+    """Head pitch from the sensor bridge (ONSITE_SENSOR_PORT), for the operator when the scene cannot be read."""
+    port = os.environ.get("ONSITE_SENSOR_PORT")
+    if not port:
+        return None
+    try:
+        import urllib.request
+
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1) as reply:
+            head = json.load(reply).get("head") or {}
+        return head.get("pitch")
+    except (OSError, ValueError):
+        return None
+
+PICKUP_CHECK = ("The {arm} gripper has just closed on a tape roll and lifted it. Look at the {arm} wrist camera "
+                "(between the fingers) and the head camera. Which roll is held between the {arm} gripper's fingers? "
+                'Choose exactly one of: {choices}, "none" if the fingers hold nothing, or "unsure". '
+                'Return only {{"held": "<choice>"}}.')
+
+
+def held_roll(llm, views: dict, arm: str, words: list[str], model: str = "deepseek-flash") -> str:
+    """One quick DeepSeek look at which roll a gripper holds (a fresh view right after the lift)."""
+    from deepseek import DeepSeek, image_part
+
+    llm = llm or DeepSeek(model, timeout=20)
+    content = [{"type": "text", "text": PICKUP_CHECK.format(arm=arm, choices=", ".join(f'"{w}"' for w in words))}]
+    for key in (f"camera_{arm}", "camera_front"):
+        if views.get(key):
+            content.append(image_part(views[key]))
+    answer = llm.ask_json("You inspect a robot gripper. Reply with JSON only.", content, max_tokens=800)
+    held = str(answer.get("held", "unsure")).strip().lower()
+    return held if held in words or held in ("none", "unsure") else "unsure"
+
+
 class OnsiteAgent:
     """Adapter: public_v2 observation -> agent_proxy.Agent, without blocking the robot on DeepSeek."""
 
@@ -106,13 +151,152 @@ class OnsiteAgent:
         self.awaiting_design_plan = self.design_plan
         self.blind_demo = os.environ.get("AGENT_BLIND_DEMO") == "1"
         self.awaiting_scene_plan = self.blind_demo and bool(goal)
+        self.scene_failures = 0
+        self.measured = None              # last observed absolute arm poses (public_v2 units), for holding still
+        self.holding = None               # reason both arms are held still on this request, if any
+        self.hold_requests = 0
+        self.hold_expired = False
+        self.hold_for = None              # the reason the current hold count belongs to
+        self.identity = None              # running pickup check: (future, arm, target word)
+        self.identity_pool = None
+        self.carried = False              # the grasp feedback's carry state on the previous request
+        self.arms = None                  # ONSITE_SENSOR_PORT + ONSITE_ARM_HINT: head-depth choice of the gripper
+        port = os.environ.get("ONSITE_SENSOR_PORT")
+        if goal and port and os.environ.get("ONSITE_ARM_HINT") == "1":
+            from deepseek import DeepSeek
+            from head_depth import ArmSelector
+
+            model = os.environ.get("AGENT_MODEL", "deepseek-flash")
+            self.arms = ArmSelector(self.ap.log, int(port), lambda: DeepSeek(model, timeout=30))
         if self.feedback is not None:
             self.feedback.reset()
 
     def _instruction(self, req: dict) -> str:
+        instruction = self.current
         if self.feedback is not None and supported_task(self.goal):
-            return self.feedback.instruction_for(self.current, req)
-        return self.current
+            instruction = self.feedback.instruction_for(self.current, req)
+            carry = bool(self.feedback.carry)
+            if carry and not self.carried:
+                self._pickup_confirmed(req)
+            self.carried = carry
+        if self.arms is not None:
+            from head_depth import with_arm
+
+            target = target_of(self.current) if supported_task(self.goal or "") else None
+            self.arms.update(target, (req.get("views") or {}).get("camera_front"))
+            if target and self.arms.arm:
+                instruction = with_arm(instruction, self.arms.arm)
+        self._update_hold()
+        return instruction
+
+    def _pickup_confirmed(self, req: dict):
+        """D1: a confirmed pickup says nothing about which roll is held. Keep it still and let the agent look."""
+        contact = self.feedback.contact
+        arm = contact.arm if contact is not None else None
+        frame = None
+        if arm and self.agent is not None:
+            image = (req.get("views") or {}).get(f"camera_{arm}")
+            frames = Path(self.ap.STATE_DIR) / "frames"
+            try:
+                frames.mkdir(parents=True, exist_ok=True)
+                frame = frames / f"grasp_{time.strftime('%H%M%S')}_{arm}.jpg"
+                frame.write_bytes(base64.b64decode(image))
+            except (OSError, TypeError, ValueError):
+                frame = None
+        self.ap.log(event="onsite_pickup_frame", arm=arm, target=self.feedback.target,
+                    frame=frame.name if frame else None)
+        agent = self.agent
+        if not (getattr(agent, "fast_recheck", False) and getattr(agent, "demo", None) == "d1" and arm and agent.items):
+            return
+        colours = [x["c"] for x in agent.items] + list(agent.exclude)
+        words = {agent.w(c): c for c in colours}
+        target = (self.feedback.target or "").removesuffix(" tape roll")
+        model = os.environ.get("AGENT_MODEL", "deepseek-flash")
+        views = dict(req.get("views") or {})
+        if self.identity_pool is None:
+            self.identity_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="pickup")
+
+        def look():
+            return held_roll(None, views, arm, list(words), model)
+
+        self.identity = (self.identity_pool.submit(look), arm, target, words, time.monotonic())
+        self.ap.log(event="pickup_check_start", arm=arm, target=target)
+
+    def _pickup_result(self):
+        """Hand a finished pickup check to the agent; a different roll is put back without a second look."""
+        if self.identity is None or not self.identity[0].done():
+            return
+        future, arm, target, words, started = self.identity
+        self.identity = None
+        try:
+            held = future.result()
+        except Exception as exc:                  # no verdict: the regular checks carry on
+            self.ap.log(event="pickup_check", arm=arm, target=target, held=None, error=repr(exc)[:160])
+            return
+        self.ap.log(event="pickup_check", arm=arm, target=target, held=held,
+                    seconds=round(time.monotonic() - started, 1))
+        if held not in ("none", "unsure", target) and held in words:
+            self.agent.external.append(("wrong_roll", words[held]))
+
+    def _update_hold(self):
+        agent = self.agent
+        reason = None
+        self._pickup_result()
+        if getattr(agent, "fast_recheck", False) and not getattr(agent, "done", False):
+            reason = agent.hold_reason
+        if reason is None and self.awaiting_scene_plan and self.scene_failures:
+            reason = "scene_plan"
+        if reason is None and self.identity is not None:
+            reason = "grasp"
+        if reason is None and getattr(agent, "external", None):
+            reason = "wrong_roll"                 # a pickup verdict the agent has not turned into a command yet
+        if reason is None and self.arms is not None and self.arms.pending:
+            reason = "arm_select"
+        if reason != self.hold_for:
+            # A new reason starts its own count (real run: a placement hold that turned into the arm choice for the
+            # next roll hit the limit at once, and WALL-X moved before the gripper was named).
+            if self.holding:
+                self.ap.log(event="onsite_hold_end", reason=self.holding, requests=self.hold_requests)
+            self.holding, self.hold_requests, self.hold_expired, self.hold_for = None, 0, False, reason
+        if reason is None or self.hold_expired:
+            self.holding = None
+            return
+        limit = HOLD_MAX_HELD if reason in HELD_REASONS else HOLD_MAX_REQUESTS
+        if self.hold_requests >= limit:
+            self.ap.log(event="onsite_hold_expired", reason=reason, requests=self.hold_requests)
+            self.holding, self.hold_expired = None, True
+            return
+        if not self.holding:
+            self.ap.log(event="onsite_hold_start", reason=reason)
+        self.holding = reason
+        self.hold_requests += 1
+
+    def hold_reply(self, reply_frame: bytes) -> bytes:
+        """Replace every WALL-X row of both arms with the measured pose and gripper (sync inference only)."""
+        reply = official.unpack(reply_frame)
+        if not isinstance(reply, dict) or "error" in reply or not self.measured:
+            return reply_frame
+        actions = reply.get("actions") or {}
+        embodiment = reply.get("embodiment", "quanta_x1_pro/gripper-g")
+        for arm in ("left_ee", "right_ee"):
+            action = actions.get(arm)
+            if not isinstance(action, dict) or arm not in self.measured:
+                return reply_frame
+            rows = len(np.asarray(action.get("position", [])))
+            if rows < 1:
+                return reply_frame
+            p, r, g = self.measured[arm]
+            # The measured G jaw reads slightly below 0 when closed (-0.010 on 2026-11-27) and up to the 1.89 rad
+            # hardware stop when open; commands must stay inside the API range.
+            g = float(np.clip(g, 0.0, self.api_grip_max))
+            action.update(position=np.tile(p, (rows, 1)), rotation_rpy=np.tile(r, (rows, 1)),
+                          gripper=np.full(rows, g))
+        try:
+            checked_actions(reply, embodiment, None)
+        except (ValueError, KeyError) as error:
+            self.ap.log(event="onsite_hold_rejected", reason=str(error)[:120])
+            return reply_frame
+        return official.pack(reply)
 
     # -- format conversion ------------------------------------------------------------------------------------
     def to_agent_request(self, observation: dict) -> dict:
@@ -120,10 +304,12 @@ class OnsiteAgent:
         self.api_grip_max = API_GRIP_MAX[observation["embodiment"]]
         state = {}
         extra = obs.get("extra_state")
+        self.measured = {}
         for arm, key in (("left_ee", "follow1_pos"), ("right_ee", "follow2_pos")):
             st = obs["state"][arm]
             p = np.asarray(st["position"], float)
             r = np.asarray(st["rotation_rpy"], float)
+            self.measured[arm] = (p.copy(), r.copy(), float(np.asarray(st["gripper"], float)))
             if self.home is None or arm not in self.home:
                 self.home = self.home or {}
                 self.home[arm] = (p.copy(), r.copy())
@@ -197,7 +383,16 @@ class OnsiteAgent:
         if out and out != self.ap.HOME:
             self.current = out
         if self.awaiting_scene_plan and (not getattr(self.agent, "items", None) or self.current == self.goal):
-            raise ValueError("The current scene did not yield a demo plan")
+            self.scene_failures += 1
+            pitch = head_pitch()
+            if self.scene_failures >= SCENE_LOOKS:
+                self.ap.log(event="scene_plan_failed", looks=self.scene_failures, head_pitch=pitch)
+                raise ValueError(f"The current scene did not yield a demo plan after {self.scene_failures} looks")
+            # Look again on the next observation with both arms held (an unread card used to end the run at once).
+            self.ap.log(event="scene_plan_retry", look=self.scene_failures, head_pitch=pitch)
+            if hasattr(self.agent, "warmup"):
+                self.agent.warmup = 1
+            return self._instruction(req)
         self.awaiting_scene_plan = False
         if self.awaiting_design_plan and (not self.agent.items or self.current == self.goal):
             raise ValueError("Read the colour card before starting the ordered task")
@@ -241,6 +436,8 @@ class OnsiteAgent:
 
     def guard_reply(self, reply_frame: bytes) -> bytes:
         """Apply the same grip-transition guard used in simulation to public_v2 action rows."""
+        if self.holding:
+            return self.hold_reply(reply_frame)
         if self.feedback is None or self.feedback.target is None or not self.home:
             return reply_frame
         reply = official.unpack(reply_frame)
