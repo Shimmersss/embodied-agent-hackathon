@@ -386,6 +386,17 @@ class HoldTests(unittest.TestCase):
         moving = unpack(a.guard_reply(reply(moving=True)))["actions"]
         self.assertGreater(np.ptp(moving["left_ee"]["position"][:, 0]), 0.04)      # released: WALL-X rows again
 
+    def test_held_gripper_stays_inside_the_api_range(self):
+        a = self.agent()
+        a.to_agent_request(observation(g=-0.0101))            # a closed G jaw reads slightly below zero (real run)
+        a.agent.hold_reason = "wrong_roll"
+        a._update_hold()
+        held = oh.checked_actions(unpack(a.guard_reply(reply())), "quanta_x1_pro/gripper-g", 32)
+        np.testing.assert_allclose(held["left_ee"][:, 6], 0.0)
+        a.to_agent_request(observation(g=1.89))               # hardware stop above the API range
+        held = oh.checked_actions(unpack(a.guard_reply(reply())), "quanta_x1_pro/gripper-g", 32)
+        np.testing.assert_allclose(held["right_ee"][:, 6], oh.API_GRIP_MAX["quanta_x1_pro/gripper-g"])
+
     def test_a_stalled_recheck_releases_the_hold_after_the_limit(self):
         a = self.agent()
         a.agent.grasp_check_requests = 1                 # a pickup to look at, no check has answered

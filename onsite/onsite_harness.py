@@ -177,6 +177,7 @@ class OnsiteAgent:
         if not isinstance(reply, dict) or "error" in reply or not self.measured:
             return reply_frame
         actions = reply.get("actions") or {}
+        embodiment = reply.get("embodiment", "quanta_x1_pro/gripper-g")
         for arm in ("left_ee", "right_ee"):
             action = actions.get(arm)
             if not isinstance(action, dict) or arm not in self.measured:
@@ -185,8 +186,16 @@ class OnsiteAgent:
             if rows < 1:
                 return reply_frame
             p, r, g = self.measured[arm]
+            # The measured G jaw reads slightly below 0 when closed (-0.010 on 2026-11-27) and up to the 1.89 rad
+            # hardware stop when open; commands must stay inside the API range.
+            g = float(np.clip(g, 0.0, self.api_grip_max))
             action.update(position=np.tile(p, (rows, 1)), rotation_rpy=np.tile(r, (rows, 1)),
                           gripper=np.full(rows, g))
+        try:
+            checked_actions(reply, embodiment, None)
+        except (ValueError, KeyError) as error:
+            self.ap.log(event="onsite_hold_rejected", reason=str(error)[:120])
+            return reply_frame
         return official.pack(reply)
 
     # -- format conversion ------------------------------------------------------------------------------------
