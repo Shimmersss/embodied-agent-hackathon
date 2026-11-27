@@ -376,6 +376,18 @@ class StructAgent(SuperAgent):
         """The word said for a colour (commands and questions)."""
         return WORDS.get(self.demo, {}).get(c, c) if c else c
 
+    def _refresh_hold(self):
+        """Recompute the hold the relay applies (AGENT_FAST_RECHECK). Real Demo1 run 4: a placement verdict that
+        arrived after a pickup-check correction kept both arms still for 16 requests while the correction waited."""
+        if not self.fast_recheck:
+            return
+        reason = self.pending()
+        if reason != self.hold_reason:
+            ap.log(event="recheck_hold" if reason else "recheck_release", reason=reason or self.hold_reason, step=self.k)
+        self.hold_reason = reason
+        if reason:
+            self.since_check = ap.VERIFY_EVERY       # look again on the very next observation
+
     def pending(self) -> str | None:
         """A first verdict waiting for its confirmation on the next observation (AGENT_FAST_RECHECK)."""
         if not self.fast_recheck or self.done or not self.items:
@@ -933,6 +945,11 @@ class StructAgent(SuperAgent):
         the second check took 46.6 s while the right gripper carried the red roll)."""
         while self.external:
             kind, colour = self.external.pop(0)
+            if kind == "dropped":                # the relay released that roll in place: nothing left to correct
+                for key in [x for x in self.runs if x.startswith("holds")]:
+                    self.runs.pop(key)
+                ap.log(event="external_dropped", colour=colour)
+                continue
             if kind != "wrong_roll" or self.fix or self.k >= len(self.items) or colour == self.items[self.k]["c"]:
                 continue
             j = next((i for i, x in enumerate(self.items) if x["c"] == colour and x["status"] == "todo"), None)
@@ -1046,6 +1063,7 @@ class StructAgent(SuperAgent):
         self.chunks += 1
         self.since_check += 1
         self._take_external()
+        self._refresh_hold()       # a correction from a relay verdict ends any placement hold at once
         if self.chunks > ap.MIN_CHUNKS and (self.since_check >= ap.VERIFY_EVERY or (last_idle and self.since_check >= 2)):
             self.since_check = 0
             if self.k >= len(self.items):
@@ -1056,14 +1074,7 @@ class StructAgent(SuperAgent):
                 r = self.check(views)
                 self._clear_fix(r)
                 self._apply(views, r)
-            if self.fast_recheck:
-                reason = self.pending()
-                if reason != self.hold_reason:
-                    ap.log(event="recheck_hold" if reason else "recheck_release", reason=reason or self.hold_reason,
-                           step=self.k)
-                self.hold_reason = reason
-                if reason:
-                    self.since_check = ap.VERIFY_EVERY       # look again on the very next observation
+            self._refresh_hold()
         if self.confirm_hold and not self.fix and self.k < len(self.items) and 0 < self.runs.get("cur", 0) < ap.CONFIRM:
             # The first view already shows this step complete. Pause the old
             # motion and confirm on the next camera observation.
