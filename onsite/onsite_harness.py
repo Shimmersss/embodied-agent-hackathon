@@ -79,6 +79,13 @@ HOLD_MAX_REQUESTS = int(os.environ.get("ONSITE_HOLD_MAX_REQUESTS", "16"))
 # 2026-11-27: the red roll was carried for ~30 s after the 16-request limit). These reasons wait longer.
 HOLD_MAX_HELD = int(os.environ.get("ONSITE_HOLD_MAX_HELD", "45"))
 HELD_REASONS = ("grasp", "wrong_roll")
+# A roll the pickup check names wrongly is dropped where it was lifted: both arms hold, that jaw opens. Real Demo1
+# run 4: "put the red / earth-yellow tape roll back on the table" made WALL-X put the roll into the box (2 of 2) and
+# "take it out of the box" then failed (43 and 52 requests). Raw API jaw values (G gripper, range 0-1.526).
+DROP_OPEN = 0.60           # WALL-X opens to 0.43-0.58 before a pickup
+DROP_DONE = 0.25           # measured opening that counts as released (a held roll stops the jaw at 0.08-0.10)
+DROP_MAX_REQUESTS = 4      # still closed after this many: fall back to the agent's put-back correction
+
 # Blind demos: looks at the scene (each on a fresh observation, arms held) before an unreadable card ends the run.
 SCENE_LOOKS = int(os.environ.get("ONSITE_SCENE_LOOKS", "3"))
 
@@ -124,8 +131,12 @@ class OnsiteAgent:
         self.ap = agent_module
         self.fast_wait = fast_wait
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        self.feedback = (GraspFeedback(agent_module.log, inline_pickup=guard_actions, recover_release=guard_actions)
-                         if grasp_feedback else None)
+        # AGENT_PICK_FIRST (on in run_demo): the pickup phase says only "pick up the X". Real Demo1 run 5: with the
+        # whole "put the light purple roll into the brown box" command the left gripper went for the box and closed
+        # empty three times next to it.
+        pick_first = os.environ.get("AGENT_PICK_FIRST") == "1"
+        self.feedback = (GraspFeedback(agent_module.log, inline_pickup=guard_actions and not pick_first,
+                                       recover_release=guard_actions) if grasp_feedback else None)
         self.reason = ""
         self.reset(None)
 
@@ -158,6 +169,7 @@ class OnsiteAgent:
         self.hold_expired = False
         self.hold_for = None              # the reason the current hold count belongs to
         self.identity = None              # running pickup check: (future, arm, target word)
+        self.drop = None                  # wrong roll being released in place: {"arm", "colour", "requests"}
         self.identity_pool = None
         self.carried = False              # the grasp feedback's carry state on the previous request
         self.arms = None                  # ONSITE_SENSOR_PORT + ONSITE_ARM_HINT: head-depth choice of the gripper
@@ -236,19 +248,44 @@ class OnsiteAgent:
         self.ap.log(event="pickup_check", arm=arm, target=target, held=held,
                     seconds=round(time.monotonic() - started, 1))
         if held not in ("none", "unsure", target) and held in words:
-            self.agent.external.append(("wrong_roll", words[held]))
+            self.drop = {"arm": arm, "colour": words[held], "requests": 0}
+            self.ap.log(event="pickup_drop_start", arm=arm, held=held, target=target)
+
+    def _drop_progress(self):
+        """Release a wrongly picked roll in place; fall back to the agent's correction if the jaw stays closed."""
+        drop = self.drop
+        if drop is None or not self.measured:
+            return
+        opening = self.measured[f"{drop['arm']}_ee"][2]
+        if opening >= DROP_DONE:
+            self.drop = None
+            self.agent.external.append(("dropped", drop["colour"]))
+            if self.feedback is not None:
+                self.feedback.reset(self.feedback.target)     # pick the named roll again
+            self.carried = False
+            self.ap.log(event="pickup_drop_done", arm=drop["arm"], colour=drop["colour"], requests=drop["requests"],
+                        jaw=round(opening, 4))
+        elif drop["requests"] >= DROP_MAX_REQUESTS:
+            self.drop = None
+            self.agent.external.append(("wrong_roll", drop["colour"]))
+            self.ap.log(event="pickup_drop_failed", arm=drop["arm"], colour=drop["colour"], jaw=round(opening, 4))
+        else:
+            drop["requests"] += 1
 
     def _update_hold(self):
         agent = self.agent
         reason = None
         self._pickup_result()
+        self._drop_progress()
         if getattr(agent, "fast_recheck", False) and not getattr(agent, "done", False):
             reason = agent.hold_reason
+        if self.drop is not None:
+            reason = "drop"                       # before anything else: the wrong roll must not travel
         if reason is None and self.awaiting_scene_plan and self.scene_failures:
             reason = "scene_plan"
         if reason is None and self.identity is not None:
             reason = "grasp"
-        if reason is None and getattr(agent, "external", None):
+        if reason is None and any(kind == "wrong_roll" for kind, _ in list(getattr(agent, "external", None) or [])):
             reason = "wrong_roll"                 # a pickup verdict the agent has not turned into a command yet
         if reason is None and self.arms is not None and self.arms.pending:
             reason = "arm_select"
@@ -286,6 +323,8 @@ class OnsiteAgent:
             if rows < 1:
                 return reply_frame
             p, r, g = self.measured[arm]
+            if self.drop is not None and arm == f"{self.drop['arm']}_ee":
+                g = DROP_OPEN                     # open this jaw where it is: the wrong roll falls back on the table
             # The measured G jaw reads slightly below 0 when closed (-0.010 on 2026-11-27) and up to the 1.89 rad
             # hardware stop when open; commands must stay inside the API range.
             g = float(np.clip(g, 0.0, self.api_grip_max))

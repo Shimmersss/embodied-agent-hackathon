@@ -134,7 +134,9 @@ def start_sensors(args, run_dir, env):
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/frame", timeout=2) as reply:
                     reply.read()
                 env["ONSITE_SENSOR_PORT"] = str(port)
-                env.setdefault("ONSITE_ARM_HINT", "1")
+                # Naming the gripper is opt-in: in real Demo1 runs 3-6 WALL-X used the named gripper for about half of
+                # the rolls, and in run 6 the named left arm stopped mid-air while the right one went for another roll.
+                env.setdefault("ONSITE_ARM_HINT", "1" if args.arm_hint else "0")
                 print(f"头部深度、夹爪和外力记录已接入（端口 {port}）。", flush=True)
                 report_head(port)
                 return bridge
@@ -241,6 +243,8 @@ def main():
     parser.add_argument("--container", default="ex001_client-robot_client-1")
     parser.add_argument("--no-home", action="store_true",
                         help="skip the official homing before the run (the robot must already be at home)")
+    parser.add_argument("--arm-hint", action="store_true",
+                        help="name the gripper from head depth in each pickup command (off by default)")
     parser.add_argument("--no-sensors", action="store_true",
                         help="do not start the head-depth / gripper sensor bridge (no arm hints)")
     args = parser.parse_args()
@@ -268,7 +272,8 @@ def main():
         env.update(AGENT_VARIANT="struct", AGENT_STRUCT_DEMOS="all", AGENT_BLIND_DEMO="1", AGENT_DIR=str(run_dir),
                    AGENT_NO_HOME="1", AGENT_WARMUP_CHUNKS="1", AGENT_DONE_FILE="")
         # Hold both arms while a first verdict is re-checked, and bound each DeepSeek call (real Demo1 run, 2026-11-27).
-        for name, value in (("AGENT_FAST_RECHECK", "1"), ("AGENT_JAW_CHECK", "1"), ("DEEPSEEK_TIMEOUT", "30"),
+        for name, value in (("AGENT_FAST_RECHECK", "1"), ("AGENT_JAW_CHECK", "1"), ("AGENT_PICK_FIRST", "1"),
+                            ("DEEPSEEK_TIMEOUT", "30"),
                             ("DEEPSEEK_RETRIES", "2")):
             env.setdefault(name, value)
         print(f"本轮日志位于 {run_dir}", flush=True)
