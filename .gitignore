@@ -23,3 +23,6 @@ __pycache__/
 
 # local run output
 onsite/runs/
+
+# Organizer examples with the original credential-like snippets stay local
+/官方文档/.local-originals/

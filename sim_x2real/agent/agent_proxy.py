@@ -17,6 +17,7 @@ import os
 import re
 import sys
 import time
+from contextlib import closing, nullcontext
 
 import msgpack
 import msgpack_numpy
@@ -659,12 +660,29 @@ def handler(ws):
     trace_head_depth = os.environ.get("AGENT_HEAD_DEPTH_TRACE", "0") == "1"
     guard_rows = os.environ.get("WALLX_EXEC", "32") == "32"  # shorter horizons use RTC's original action tail
     align = None
+    grounder = None
     if os.environ.get("AGENT_RGBD_ALIGN") == "1" and VARIANT == "struct" and not ORACLE:
         execute_rows = int(os.environ.get("WALLX_EXEC", "32"))
         if execute_rows < 32 and os.environ.get("WALLX_RTC", "1") != "0":
             raise ValueError("RGB-D action correction requires synchronous WALL-X inference")
-        align = RGBDGrasp(log, execute_rows, hold_over_plate=os.environ.get("AGENT_RGBD_CARRY_Z") == "1")
-    with connect(BACKEND, max_size=None, compression=None, open_timeout=30) as be:
+        if os.environ.get("AGENT_VLM_GROUND") == "1":
+            from vlm_ground import VLMGrounder
+            grounder = VLMGrounder(log, os.environ.get("AGENT_MODEL", "deepseek-flash"))
+        align = RGBDGrasp(
+            log, execute_rows,
+            hold_over_plate=os.environ.get("AGENT_RGBD_CARRY_Z") == "1",
+            block_stationary_close=os.environ.get("AGENT_RGBD_BLOCK_STATIONARY_CLOSE") == "1",
+            measured_pregrasp=os.environ.get("AGENT_RGBD_MEASURED_PREGRASP") == "1",
+            ring_carry=os.environ.get("AGENT_RGBD_RING_CARRY") == "1",
+            grounder=grounder,
+            advance_open_prefix=os.environ.get("AGENT_RGBD_ADVANCE_OPEN_PREFIX") == "1",
+            active_align=os.environ.get("AGENT_VLM_ACTIVE_ALIGN") == "1",
+            active_depth_fallback=os.environ.get("AGENT_VLM_ACTIVE_DEPTH_FALLBACK") == "1",
+            wrist_recheck=os.environ.get("AGENT_RGBD_WRIST_RECHECK") == "1",
+            wrist_limit=os.environ.get("AGENT_RGBD_WRIST_LIMIT") == "1",
+        )
+    with (closing(grounder) if grounder is not None else nullcontext(),
+          connect(BACKEND, max_size=None, compression=None, open_timeout=30) as be):
         hello = be.recv()
         ws.send(hello)
         last_idle, idle_run, n_req, prev_state, moves = False, 0, 0, None, []

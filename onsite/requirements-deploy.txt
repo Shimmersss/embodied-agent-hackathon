@@ -1,0 +1,6 @@
+# Python 3.13. Exact versions used to verify the onsite handoff.
+msgpack==1.2.4
+msgpack-numpy==0.4.8
+numpy==2.5.5
+Pillow==13.0.0
+websockets==17.4

@@ -23,6 +23,7 @@ STATE_FILE = os.environ.get("SHIDA_STATE_FILE", "/home/chase/LZX/shida/state/wor
 GRASP_SENSORS = os.environ.get("SHIDA_GRASP_SENSORS", "0") == "1"
 HEAD_DEPTH = os.environ.get("SHIDA_HEAD_DEPTH", "0") == "1"
 TRACE_HEAD_DEPTH = os.environ.get("AGENT_HEAD_DEPTH_TRACE", "0") == "1"
+WRIST_LIMIT_OBSERVATION = os.environ.get("AGENT_RGBD_WRIST_LIMIT", "0") == "1"
 _ENV = {"env": None}
 
 
@@ -99,6 +100,25 @@ def grasp_proprioception(world: dict) -> dict:
         angles = [joints.get(f"{arm}_arm_joint{i}") for i in range(1, 7)]
         if all(angle is not None for angle in angles):
             state[f"{arm}_arm_joints"] = angles
+    return state
+
+
+def wrist_limits_observation(env):
+    """Report each wrist-roll joint's limits and measured world rotation axis."""
+    from manaenv.utils.tensor_utils import as_torch
+
+    u = getattr(env, "unwrapped", env)
+    robot = u.scene["robot"]
+    jacobians = as_torch(robot.root_physx_view.get_jacobians())
+    fixed = robot.is_fixed_base
+    state = {}
+    for arm in ("left", "right"):
+        joint = robot.joint_names.index(f"{arm}_arm_joint6")
+        body = robot.body_names.index(f"{arm}_arm_gripper_base_link")
+        axis = _np(jacobians[0, body - int(fixed), 3:6, joint + (0 if fixed else 6)])
+        bounds = _np(robot.data.soft_joint_pos_limits[0, joint])
+        if axis is not None and bounds is not None:
+            state[f"{arm}_wrist_limit_axis"] = bounds + axis
     return state
 
 
@@ -194,6 +214,8 @@ def _patch(module) -> None:
             if world is not None and GRASP_SENSORS:
                 try:
                     request["obs"]["state"].update(grasp_proprioception(world))
+                    if WRIST_LIMIT_OBSERVATION:
+                        request["obs"]["state"].update(wrist_limits_observation(_ENV["env"]))
                 except Exception as exc:
                     print(f"[shida_state_hook] grasp observation failed: {exc!r}", flush=True)
             if world is not None and HEAD_DEPTH:

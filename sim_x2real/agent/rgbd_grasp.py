@@ -57,6 +57,17 @@ def rpy_rotation(rpy):
                      [-sy, sx * cy, cx * cy]])
 
 
+def inward_wrist_rotation(rpy, axis, angle):
+    """Compose a small rotation about the measured roll axis in the command frame."""
+    x, y, z = axis
+    cross = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+    matrix = (np.eye(3) + np.sin(angle) * cross + (1 - np.cos(angle)) * (cross @ cross)) @ rpy_rotation(rpy)
+    pitch = np.arcsin(np.clip(-matrix[2, 0], -1, 1))
+    if abs(np.cos(pitch)) < 0.10:
+        return None
+    return np.array([np.arctan2(matrix[2, 1], matrix[2, 2]), pitch, np.arctan2(matrix[1, 0], matrix[0, 0])])
+
+
 def project_depth(state):
     """Registered depth measures optical Z. The tabletop height is independently calibrated."""
     h = np.asarray(state.get("head_height_m", []), dtype=float)
@@ -111,7 +122,7 @@ def components(mask, points):
         yield np.array(component).T
 
 
-def locate(encoded, state, target):
+def locate(encoded, state, target, region=None):
     """Return observed contact candidates in m. No scene object state is read."""
     frame = _hsv_view(encoded, (128, 72))
     projection = project_depth(state)
@@ -124,6 +135,12 @@ def locate(encoded, state, target):
                  {"drink bottle": (0.090, 0.161), "battery": (0.010, 0.041),
                   "card box": (0.040, 0.068), "tissue": (0.006, 0.034)}[target])
     mask = (height >= low) & (height <= high) & colour_mask(frame[0], target)
+    if region is not None:
+        box, (width, image_height) = region
+        x1, y1, x2, y2 = box
+        x = np.asarray(state["head_camera_sample_cols"])[None, :] * 1000 / width
+        y = np.asarray(state["head_camera_sample_rows"])[:, None] * 1000 / image_height
+        mask &= (x >= x1) & (x <= x2) & (y >= y1) & (y <= y2)
     results = []
     for ys, xs in components(mask, world):
         minimum_size = 75 if cloth else 25 if target == "drink bottle" else 4
@@ -148,7 +165,9 @@ def locate(encoded, state, target):
             gold = (h >= 15) & (h <= 46) & (s > 75) & (v > 120)
             # The end cap plus a dark body disambiguate the battery from a
             # black marker, plate rim or camera shadow at a similar height.
-            if np.count_nonzero(gold) < 3 or np.count_nonzero(v < 99) < 8 or np.quantile(hs, 0.8) < 0.024:
+            if (region is None and np.count_nonzero(gold) < 3
+                    or region is not None and span < 0.030
+                    or np.count_nonzero(v < 99) < 8 or np.quantile(hs, 0.8) < 0.024):
                 continue
         if cloth:
             if max(np.ptp(pts[:, 0]), np.ptp(pts[:, 1])) < 0.11:
@@ -197,6 +216,32 @@ def predicted_tip(pose, command, tip, ee, command_frame):
     return ee + command_frame @ (command[:3] - pose[:3] + offset)
 
 
+def advance_tail_opening(rows, execute_rows, current, gap, tip, state):
+    """Bring a sustained opening into the short prefix for a verified empty jaw."""
+    if execute_rows < 2 or gap is None or not 0 <= gap <= 0.010 or current >= 0.17:
+        return None
+    prefix = rows[:execute_rows, 6]
+    if np.max(prefix) >= 0.17:
+        return None
+    tail = rows[execute_rows:, 6]
+    sustained = np.flatnonzero((tail[:-2] >= 0.22) & (tail[1:-1] >= 0.22) & (tail[2:] >= 0.22))
+    if not sustained.size:
+        return None
+    projection = project_depth(state)
+    if projection is None:
+        return None
+    world, height = projection
+    table = world[..., 2] - height
+    visible = table[np.isfinite(table)]
+    if not visible.size or tip[2] - float(np.median(visible)) < 0.04:
+        return None
+    first = int(sustained[0])
+    opening = min(0.32, float(np.max(tail[first:first + 3])))
+    adjusted = rows.copy()
+    adjusted[:execute_rows, 6] = np.maximum(prefix, np.linspace(current, opening, execute_rows))
+    return adjusted, execute_rows + first
+
+
 def locate_plate(encoded, state, command):
     match = re.search(r"\b(pink|red|blue|yellow) plate\b", command.lower())
     if not match:
@@ -241,6 +286,7 @@ class Hand:
     held: bool = False
     possible_hold: bool = False
     losses: int = 0
+    collapsed_gap_samples: int = 0
     grasp_samples: int = 0
     early_opens: int = 0
     planned_open: bool = False
@@ -248,15 +294,39 @@ class Hand:
     expected_tip: np.ndarray | None = None
     expected_ee: np.ndarray | None = None
     expected_rpy: np.ndarray | None = None
+    gap_before_tail_open: float | None = None
+    active_waypoint: np.ndarray | None = None
+    active_close_gap: float | None = None
+    last_open_row: np.ndarray | None = None
+    head_check_joints: np.ndarray | None = None
+    head_check_wrist: tuple | None = None
+    missing_depth_blocks: int = 0
+    wrist_unwind: bool = False
 
 
 class RGBDGrasp:
     """The bounded wire correction is recalculated from the next robot observation."""
 
-    def __init__(self, log, execute_rows: int, hold_over_plate: bool = False):
+    def __init__(self, log, execute_rows: int, hold_over_plate: bool = False, block_stationary_close: bool = False,
+                 measured_pregrasp: bool = False, ring_carry: bool = False, grounder=None,
+                 advance_open_prefix: bool = False, active_align: bool = False, active_depth_fallback: bool = False,
+                 wrist_recheck: bool = False, wrist_limit: bool = False):
         self.log = log
         self.execute_rows = execute_rows
         self.hold_over_plate = hold_over_plate
+        self.block_stationary_close = block_stationary_close
+        self.measured_pregrasp = measured_pregrasp
+        self.ring_carry = ring_carry
+        self.grounder = grounder
+        self.advance_open_prefix = advance_open_prefix
+        self.active_align = active_align
+        self.active_depth_fallback = active_depth_fallback
+        self.wrist_recheck = wrist_recheck
+        self.wrist_limit = wrist_limit
+        self.wrist_sensor_reported = set()
+        self.active_arm = None
+        self.active_contact = None
+        self.active_candidate = None
         self.target = None
         self.hands = {}
         self.pending_log = set()
@@ -267,12 +337,15 @@ class RGBDGrasp:
             # A retry instruction is returned to WALL-X only; the Agent still owns the task step.
             self.target = target
             self.hands = {arm: Hand() for arm in ARMS}
+            self.active_arm = self.active_contact = self.active_candidate = None
             self.pending_log.clear()
             if target:
                 self.log(event="rgbd_grasp_target", target=target, command=command)
         self.state = request.get("state") or {}
         self.views = request.get("views") or {}
         self.command = command
+        if self.grounder is not None:
+            self.grounder.update(target, self.views.get("camera_front"), self.state)
         if target is None:
             return command
         retry = False
@@ -300,11 +373,33 @@ class RGBDGrasp:
                      tracking_delta_cm=np.round(100 * err, 1).tolist(), ee_delta_cm=ee_error,
                      angle_delta_rad=np.round(rpy_error, 3).tolist())
             hand.expected_tip = None
+        if hand.active_waypoint is not None:
+            error = tip - hand.active_waypoint
+            self.log(event="vlm_active_measured", target=self.target, arm=arm, tip_w=np.round(tip, 4).tolist(),
+                     error_cm=round(100 * float(np.linalg.norm(error)), 2),
+                     tip_minus_contact_cm=np.round(100 * error, 2).tolist())
+            hand.active_waypoint = None
         gap = vector(self.state.get(f"{arm}_finger_gap_m"), 1)
         gap = None if gap is None else float(gap[0])
+        if hand.gap_before_tail_open is not None:
+            self.log(event="rgbd_prefix_open_measured", target=self.target, arm=arm,
+                     before_mm=round(1000 * hand.gap_before_tail_open, 1),
+                     after_mm=None if gap is None else round(1000 * gap, 1),
+                     measured_open=round(float(pose[6]), 4))
+            hand.gap_before_tail_open = None
         joints = vector(self.state.get(f"{arm}_arm_joints"), 6)
+        if hand.active_close_gap is not None:
+            before, hand.active_close_gap = hand.active_close_gap, None
+            self.log(event="vlm_active_closed_observed", target=self.target, arm=arm,
+                     gap_before_mm=round(1000 * before, 1), gap_after_mm=None if gap is None else round(1000 * gap, 1))
+            if gap is not None and 0.015 <= gap <= 0.043 and before - gap >= 0.006 and pose[6] < 0.20:
+                hand.anchor = tip.copy()
+                hand.joints_at_grasp = joints
+                hand.measured_grip = pose[6]
+                return
         if hand.anchor is None:
-            if hand.measured_grip is not None and hand.measured_grip > 0.20 and pose[6] < 0.18:
+            if (arm != self.active_arm and hand.measured_grip is not None
+                    and hand.measured_grip > 0.20 and pose[6] < 0.18):
                 hand.anchor = tip.copy()
                 hand.joints_at_grasp = joints
             hand.measured_grip = pose[6]
@@ -320,7 +415,8 @@ class RGBDGrasp:
                      previously_held=hand.held)
             self.hands[arm] = Hand(measured_grip=pose[6])
             return
-        if not hand.held:
+        was_held = hand.held
+        if not was_held:
             minimum, maximum = next((bounds for kind, bounds in TIP_GAP.items() if self.target.endswith(kind)),
                                     (0.010, 0.085))
             stable = (fresh and signature is not None and hand.wrist is not None
@@ -336,7 +432,17 @@ class RGBDGrasp:
             if (opened or hand.grasp_samples >= 14) and not hand.held:
                 self.hands[arm] = Hand(measured_grip=pose[6])
                 return
-        elif fresh:
+        elif self.ring_carry and self.target.endswith("tape roll"):
+            collapsed = (gap is not None and gap < TIP_GAP["tape roll"][0]
+                         and hand.grip_gap - gap >= 0.007 and pose[6] < 0.20 and not hand.planned_open)
+            hand.collapsed_gap_samples = hand.collapsed_gap_samples + 1 if collapsed else 0
+            if hand.collapsed_gap_samples >= 2:
+                hand.lost = True
+                self.log(event="rgbd_ring_gap_lost", target=self.target, arm=arm,
+                         gap_mm=round(gap * 1000, 1), held_gap_mm=round(hand.grip_gap * 1000, 1),
+                         wrist_visible=signature is not None)
+                return
+        if was_held and fresh:
             wrist_shift = (None if signature is None or hand.wrist is None
                            else float(np.linalg.norm(signature[:2] - hand.wrist[:2])))
             changed_jaws = gap is not None and abs(gap - hand.grip_gap) >= 0.007
@@ -392,6 +498,147 @@ class RGBDGrasp:
                  max_raise_cm=round(float(np.max(difference) * 100), 1), held_open_rows=int(opens_outside.sum()))
         return fixed
 
+    def active_target(self, grounded, front):
+        if not self.active_align or self.grounder is None or not self.target.endswith(" cube"):
+            return None
+        if self.active_arm is None:
+            source = "deepseek_rgbd"
+            if grounded is None and self.active_depth_fallback and self.grounder.checked:
+                candidates = locate(front, self.state, self.target)
+                previous = self.active_candidate
+                self.active_candidate = candidates[0][0] if len(candidates) == 1 else None
+                if (previous is not None and self.active_candidate is not None
+                        and np.linalg.norm(self.active_candidate - previous) <= 0.010):
+                    grounded = self.active_candidate
+                    source = "rgbd_two_observations"
+            if grounded is None:
+                return None
+            arms = []
+            for arm in ARMS:
+                tip = vector(self.state.get(f"{arm}_head_tip_w"), 3)
+                if tip is not None and self.hands[arm].anchor is None:
+                    arms.append((float(np.linalg.norm(tip - grounded)), arm))
+            if not arms or min(arms)[0] > 0.28:
+                return None
+            self.active_arm = min(arms)[1]
+            self.log(event="vlm_active_arm", target=self.target, arm=self.active_arm, source=source,
+                     start_cm=round(100 * min(arms)[0], 2))
+        if self.hands[self.active_arm].anchor is not None:
+            return None
+        if grounded is None and self.active_contact is not None:
+            candidate = locate(front, self.state, self.target)
+            if len(candidate) == 1 and np.linalg.norm(candidate[0][0] - self.active_contact) <= 0.016:
+                grounded = candidate[0][0]
+        if grounded is not None:
+            self.active_contact = grounded
+        return grounded
+
+    def limit_wrist_orientation(self, fixed, pose, ref, hand, arm, horizontal, vertical):
+        if not self.wrist_limit:
+            return
+        limits = vector(self.state.get(f"{arm}_wrist_limit_axis"), 5)
+        joints = vector(self.state.get(f"{arm}_arm_joints"), 6)
+        if limits is None or joints is None or not 0.95 <= np.linalg.norm(limits[2:]) <= 1.05:
+            return
+        low, high = limits[:2]
+        if high - low < 0.22:
+            return
+        if arm not in self.wrist_sensor_reported:
+            self.wrist_sensor_reported.add(arm)
+            self.log(event="rgbd_wrist_limit_sensor", arm=arm, limits_rad=limits[:2].tolist(),
+                     axis_world=np.round(limits[2:], 4).tolist())
+        if horizontal > 0.055 or vertical <= 0.011:
+            return
+        joint = joints[5]
+        margin = min(joint - low, high - joint)
+        if margin <= 0.045:
+            hand.wrist_unwind = True
+        if not hand.wrist_unwind:
+            return
+        angle = float(np.clip(np.clip(joint, low + 0.10, high - 0.10) - joint, -0.10, 0.10))
+        axis = ref.T @ (limits[2:] / np.linalg.norm(limits[2:]))
+        rotations = [inward_wrist_rotation(pose[3:6], axis, share * angle)
+                     for share in np.arange(1, len(fixed) + 1) / len(fixed)]
+        if any(rpy is None for rpy in rotations):
+            return
+        fixed[:, 3:6] = rotations
+        self.log(event="rgbd_wrist_limit_approach", target=self.target, arm=arm,
+                 roll_joint_rad=round(float(joint), 4), margin_rad=round(float(margin), 4),
+                 inward_rad=round(angle, 4), axis_world=np.round(limits[2:], 4).tolist())
+
+    def correct_active_prefix(self, prefix, pose, tip, ee, ref, contact, hand, arm):
+        """Adjust one measured approach, then require a new measured tip before closing."""
+        fixed = prefix.copy()
+        if contact is None:
+            if self.wrist_recheck and self.recheck_wrist_hold(tip, hand, arm):
+                fixed[:, :] = hand.last_open_row
+                self.log(event="rgbd_wrist_joint_rechecked", target=self.target, arm=arm,
+                         missing_blocks=hand.missing_depth_blocks)
+                return fixed
+            fixed[:, 6] = np.maximum(prefix[:, 6], pose[6])
+            if np.any(fixed[:, 6] != prefix[:, 6]):
+                self.log(event="vlm_active_wait_depth", target=self.target, arm=arm)
+            return fixed
+        gap = vector(self.state.get(f"{arm}_finger_gap_m"), 1)
+        gap = None if gap is None else float(gap[0])
+        distance = float(np.linalg.norm(contact - tip))
+        requested_close = float(np.min(prefix[:, 6])) <= 0.13 and pose[6] - np.min(prefix[:, 6]) >= 0.045
+        if distance <= 0.011 and gap is not None and gap >= 0.028 and requested_close:
+            fixed[:, :6] = pose[:6]
+            hand.active_close_gap = gap
+            hand.last_open_row = None
+            self.log(event="vlm_active_close", target=self.target, arm=arm, error_cm=round(100 * distance, 2),
+                     gap_mm=round(1000 * gap, 1))
+            return fixed
+        waypoint = contact.copy()
+        horizontal = float(np.linalg.norm(contact[:2] - tip[:2]))
+        self.limit_wrist_orientation(fixed, pose, ref, hand, arm, horizontal, tip[2] - contact[2])
+        if horizontal > 0.022:
+            waypoint[2] = max(waypoint[2] + 0.030, tip[2] - 0.018)
+        step = waypoint - tip
+        step *= min(1.0, 0.030 / max(float(np.linalg.norm(step)), 1e-9))
+        fractions = np.arange(1, len(prefix) + 1)[:, None] / len(prefix)
+        raw_tips = np.array([predicted_tip(pose, row, tip, ee, ref) for row in fixed])
+        correction = (tip + fractions * step - raw_tips) @ ref
+        correction *= np.minimum(1, 0.060 / np.maximum(np.linalg.norm(correction, axis=1, keepdims=True), 1e-9))
+        offsets = prefix[:, :3] + correction - pose[:3]
+        limit = 0.004 * np.arange(1, len(prefix) + 1)[:, None]
+        fixed[:, :3] = pose[:3] + offsets * np.minimum(
+            1, limit / np.maximum(np.linalg.norm(offsets, axis=1, keepdims=True), 1e-9))
+        fixed[:, 6] = np.maximum(prefix[:, 6], np.linspace(pose[6], max(0.32, pose[6]), len(prefix)))
+        maximum = float(np.max(np.linalg.norm(fixed[:, :3] - prefix[:, :3], axis=1)))
+        hand.active_waypoint = contact.copy()
+        end = fixed[-1]
+        if self.wrist_recheck:
+            hand.last_open_row = end.copy()
+            hand.head_check_wrist = wrist_signature(self.views.get(f"camera_{arm}"), self.target)
+            hand.head_check_joints = vector(self.state.get(f"{arm}_arm_joints"), 6)
+            hand.missing_depth_blocks = 0
+        hand.expected_tip = predicted_tip(pose, end, tip, ee, ref)
+        hand.expected_ee = ee + ref @ (end[:3] - pose[:3])
+        hand.expected_rpy = end[3:6].copy()
+        if maximum > 0.0002 or np.any(fixed[:, 6] != prefix[:, 6]):
+            self.log(event="vlm_active_prefix", target=self.target, arm=arm, measured_cm=round(100 * distance, 2),
+                     xyz_delta_cm=round(100 * maximum, 2), contact_w=np.round(contact, 4).tolist(),
+                     tip_minus_contact_cm=np.round(100 * (tip - contact), 2).tolist(),
+                     planned_tip_minus_contact_cm=np.round(100 * (hand.expected_tip - contact), 2).tolist(),
+                     jaw_changed=bool(np.any(fixed[:, 6] != prefix[:, 6])),
+                     prefix_rows=len(prefix))
+        return fixed
+
+    def recheck_wrist_hold(self, tip, hand, arm):
+        hand.missing_depth_blocks += 1
+        if (hand.missing_depth_blocks > 2 or hand.last_open_row is None or self.active_contact is None
+                or np.linalg.norm(tip - self.active_contact) > 0.070
+                or hand.head_check_wrist is None or hand.head_check_wrist[1] is None
+                or hand.head_check_joints is None):
+            return False
+        current = wrist_signature(self.views.get(f"camera_{arm}"), self.target)
+        joints = vector(self.state.get(f"{arm}_arm_joints"), 6)
+        return (current is not None and current[0] != hand.head_check_wrist[0] and current[1] is not None
+                and joints is not None and np.max(np.abs(joints - hand.head_check_joints)) <= 0.16
+                and np.linalg.norm(current[1][:2] - hand.head_check_wrist[1][:2]) <= 0.18)
+
     def guard(self, actions):
         if self.target is None:
             return actions
@@ -400,6 +647,13 @@ class RGBDGrasp:
             return actions
         out = dict(actions)
         candidates = None
+        guidance = None
+        front = self.views.get("camera_front")
+        if self.active_align and self.grounder is not None:
+            grounded = self.grounder.point(front, self.state)
+            active = self.active_target(grounded, front)
+        else:
+            grounded = active = None
         plate = (locate_plate(self.views.get("camera_front"), self.state, self.command)
                  if self.hold_over_plate and any(hand.held for hand in self.hands.values()) else None)
         cloth = self.target.endswith("towel")
@@ -414,6 +668,17 @@ class RGBDGrasp:
             hand = self.hands[arm]
             prefix = rows[:self.execute_rows]
             if hand.anchor is not None:
+                peak_opening = float(np.max(prefix[:, 6]))
+                if (self.ring_carry and self.target.endswith("tape roll") and hand.held
+                        and tip[2] - hand.anchor[2] >= 0.04 and pose[6] <= 0.05
+                        and pose[6] + 0.035 <= peak_opening < 0.18):
+                    # Small deliberate jaw movement can unload a pinched rim before it counts as release.
+                    out[key] = rows.copy()
+                    out[key][:self.execute_rows, 6] = np.minimum(prefix[:, 6], pose[6])
+                    hand.planned_open = False
+                    self.log(event="rgbd_ring_micro_open_blocked", target=self.target, arm=arm,
+                             open_from=round(float(pose[6]), 4), open_to=round(peak_opening, 4))
+                    continue
                 if hand.held and plate is not None:
                     protected = self.protect_carry(prefix, pose, tip, ee, ref, plate, hand, arm)
                     if protected is not None:
@@ -421,7 +686,7 @@ class RGBDGrasp:
                         out[key][:self.execute_rows] = protected
                         hand.planned_open = bool(np.max(protected[:, 6]) >= max(0.24, pose[6] + 0.095))
                         continue
-                opening = float(np.max(prefix[:, 6])) >= max(0.24, pose[6] + 0.095)
+                opening = peak_opening >= max(0.24, pose[6] + 0.095)
                 hand.planned_open = opening
                 if (opening and (hand.held or hand.possible_hold)
                         and np.linalg.norm(tip[:2] - hand.anchor[:2]) < 0.043 and hand.early_opens < 3):
@@ -431,10 +696,33 @@ class RGBDGrasp:
                     hand.early_opens += 1
                     self.log(event="rgbd_early_open_blocked", target=self.target, arm=arm)
                 continue
+            if arm == self.active_arm:
+                fixed = self.correct_active_prefix(prefix, pose, tip, ee, ref, active, hand, arm)
+                if not np.array_equal(fixed, prefix):
+                    out[key] = rows.copy()
+                    out[key][:self.execute_rows] = fixed
+                continue
             row = int(np.argmin(prefix[:, 6]))
-            squeeze = prefix[row, 6] <= 0.28 and pose[6] - prefix[row, 6] >= 0.045 and pose[6] >= 0.18
+            gap = (vector(self.state.get(f"{arm}_finger_gap_m"), 1)
+                   if self.measured_pregrasp or self.advance_open_prefix else None)
+            measured_open = (gap is not None and gap[0] >= 0.018
+                             and pose[6] < 0.18 and prefix[row, 6] < 0.05)
+            squeeze = (prefix[row, 6] <= 0.28 and pose[6] - prefix[row, 6] >= 0.045
+                       and (pose[6] >= 0.18 or measured_open))
             future_open = np.flatnonzero(rows[:, 6] >= 0.22)
-            late_open = (pose[6] < 0.17 and len(future_open) > 0 and future_open[0] >= self.execute_rows)
+            late_open = (not (squeeze and measured_open) and pose[6] < 0.17
+                         and len(future_open) > 0 and future_open[0] >= self.execute_rows)
+            if late_open and self.advance_open_prefix and (self.target == "battery" or self.target.endswith(" cube")):
+                measured_gap = None if gap is None else float(gap[0])
+                advanced = advance_tail_opening(rows, self.execute_rows, pose[6], measured_gap, tip, self.state)
+                if advanced is not None:
+                    fixed, source_row = advanced
+                    out[key] = fixed
+                    hand.gap_before_tail_open = measured_gap
+                    self.log(event="rgbd_prefix_open_advanced", target=self.target, arm=arm,
+                             source_row=source_row, before=float(np.max(prefix[:, 6])),
+                             after=float(np.max(fixed[:self.execute_rows, 6])), gap_mm=round(1000 * measured_gap, 1))
+                    continue
             if not squeeze and not late_open:
                 continue
             if late_open:
@@ -446,7 +734,17 @@ class RGBDGrasp:
             command = rows[row]
             predicted = predicted_tip(pose, command, tip, ee, ref)
             if candidates is None:
-                candidates = locate(self.views.get("camera_front"), self.state, self.target)
+                candidates = locate(front, self.state, self.target)
+                point = grounded if self.active_align else (
+                    None if self.grounder is None else self.grounder.point(front, self.state))
+                if point is not None:
+                    matches = [group for group in candidates if np.min(np.linalg.norm(group - point, axis=1)) <= 0.025]
+                    if len(matches) == 1:
+                        guidance = "vlm_confirmed" if len(candidates) == 1 else "vlm_disambiguated"
+                        candidates = matches
+                    elif not candidates:
+                        candidates = [point[None, :]]
+                        guidance = "vlm_fallback"
             if not candidates:
                 if arm not in self.pending_log:
                     self.pending_log.add(arm)
@@ -471,20 +769,44 @@ class RGBDGrasp:
                     fixed[:self.execute_rows, 6] = np.maximum(prefix[:, 6], np.linspace(pose[6], opening, self.execute_rows))
                     out[key] = fixed
                     self.log(event="rgbd_late_open_advanced", target=self.target, arm=arm, row=row,
+                             guidance=guidance,
                              predicted_cm=round(error * 100, 1), measured_cm=round(measured_error * 100, 1))
                 continue
             tolerance = 0.014 if cloth else 0.011 if self.target.endswith(" cube") else 0.017
             if error <= tolerance:
+                measured_error = float(np.linalg.norm(tip - contact))
+                if guidance and measured_error > tolerance:
+                    out[key] = rows.copy()
+                    out[key][:self.execute_rows, 6] = np.maximum(prefix[:, 6], max(0.24, pose[6]))
+                    self.log(event="vlm_close_deferred", target=self.target, arm=arm, guidance=guidance,
+                             predicted_cm=round(error * 100, 1), measured_cm=round(measured_error * 100, 1))
+                    continue
                 self.log(event="rgbd_squeeze_aligned", target=self.target, arm=arm, row=row,
                          predicted_delta_cm=np.round(-100 * residual, 1).tolist(),
-                         measured_tip_error_cm=round(100 * np.linalg.norm(tip - contact), 1))
+                         measured_tip_error_cm=round(100 * measured_error, 1))
                 continue
             if error > (0.115 if cloth else 0.125):
-                if hand.rejected < 2 and np.linalg.norm(command[:3] - pose[:3]) >= 0.007:
+                translation = float(np.linalg.norm(command[:3] - pose[:3]))
+                if self.measured_pregrasp:
+                    # Preserve the planned approach, but hold an open command until contact is plausible.
+                    out[key] = rows.copy()
+                    out[key][:self.execute_rows, 6] = np.maximum(prefix[:, 6], max(0.18, pose[6]))
+                    self.log(event="rgbd_pregrasp_close_held", target=self.target, arm=arm,
+                             predicted_cm=round(100 * error, 1), translation_mm=round(1000 * translation, 1),
+                             measured_gate=bool(measured_open), gap_mm=None if gap is None else round(1000 * gap[0], 1))
+                elif self.block_stationary_close and translation < 0.007:
+                    # A near-stationary wrist can still close far from the target.
+                    # Preserve small position/orientation changes while withholding that closure.
+                    out[key] = rows.copy()
+                    out[key][:self.execute_rows, 6] = np.maximum(prefix[:, 6], pose[6])
+                    self.log(event="rgbd_stationary_close_blocked", target=self.target, arm=arm,
+                             predicted_cm=round(100 * error, 1), translation_mm=round(1000 * translation, 1))
+                elif hand.rejected < 2 and translation >= 0.007:
                     hand.rejected += 1
                     out[key] = rows.copy()
                     out[key][:self.execute_rows] = pose
                     self.log(event="rgbd_air_close_blocked", target=self.target, arm=arm,
+                             guidance=guidance,
                              predicted_delta_cm=np.round(-100 * residual, 1).tolist())
                 continue
             hand.stalled = hand.stalled + 1 if hand.progress is not None and np.linalg.norm(tip - hand.progress) < 0.003 else 0
@@ -511,6 +833,7 @@ class RGBDGrasp:
             hand.expected_ee = ee + ref @ (last[:3] - pose[:3])
             hand.expected_rpy = last[3:6].copy()
             self.log(event="rgbd_pregrasp_adjusted", target=self.target, arm=arm, row=row,
+                     guidance=guidance,
                      contact_w=np.round(contact, 4).tolist(), tip_w=np.round(tip, 4).tolist(),
                      predicted_delta_cm=np.round(-100 * residual, 1).tolist(),
                      residual_cm=round(100 * np.linalg.norm(expected - contact), 1))

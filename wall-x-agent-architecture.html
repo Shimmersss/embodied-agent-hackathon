@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>WALL‑X Agent｜任务规划与抓取闭环</title>
+<style>
+:root {
+  --ink:#16272a; --muted:#4d6567; --page:#f7f7f1; --paper:#fffefa;
+  --line:#c9d7d0; --teal:#0d6759; --teal-bg:#eaf4ed;
+  --blue:#225a7d; --blue-bg:#eef5fa; --amber:#80530c; --amber-bg:#fbf3dc;
+  --pad:clamp(1.15rem, 4.5vw, 3.6rem);
+  font-family:"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",system-ui,sans-serif;
+  color:var(--ink); background:var(--page); line-height:1.7;
+}
+* { box-sizing:border-box; }
+body { margin:0; }
+a { color:var(--teal); }
+a:focus-visible { outline:2px solid var(--teal); outline-offset:4px; }
+.wrapper { max-width:74rem; margin:auto; padding-inline:var(--pad); }
+.hero { border-top:6px solid #58b49c; background:#102e2c; color:#eff8f2; }
+.hero .wrapper { padding-block:clamp(2rem,5vw,4.8rem) 1.75rem; }
+h1,h2,h3 { margin:0; line-height:1.25; }
+h1 { max-width:18ch; font-size:clamp(2.1rem,6vw,4.35rem); letter-spacing:-.045em; font-weight:760; }
+h2 { font-size:clamp(1.55rem,3.5vw,2.35rem); letter-spacing:-.025em; }
+h3 { font-size:1.1rem; }
+p { margin:.75rem 0 0; }
+.hero p { max-width:48rem; color:#d2e5dc; font-size:clamp(1rem,2vw,1.17rem); }
+.hero nav { margin-top:1.65rem; display:flex; flex-wrap:wrap; gap:.5rem 1.35rem; }
+.hero nav a { color:#d3f0e5; text-underline-offset:.3rem; font-size:.92rem; }
+main { padding-top:2.7rem; padding-bottom:3rem; }
+section + section { margin-top:3.4rem; }
+.intro, figcaption, .references li { color:var(--muted); }
+.intro { max-width:56rem; }
+figure { margin:1.4rem 0 0; }
+figcaption { margin-top:.75rem; font-size:.93rem; }
+.diagram { padding:clamp(.9rem,3vw,1.5rem); border:1px solid var(--line); border-radius:1rem; background:#edf0e8; }
+.inputs, .branches { display:grid; gap:.75rem; }
+.inputs { grid-template-columns:1fr 1.4fr; }
+.branches { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.track { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto minmax(0,.95fr) auto minmax(0,1.05fr); align-items:stretch; }
+.node { display:flex; flex-direction:column; justify-content:center; min-width:0; padding:.85rem .95rem;
+  background:var(--paper); border:1px solid var(--line); border-radius:.65rem; }
+.node strong { display:block; line-height:1.36; }
+.node span { display:block; margin-top:.36rem; font-size:.88rem; line-height:1.55; color:var(--muted); }
+.node.teal { background:var(--teal-bg); border-color:#9ec9b5; }
+.node.teal strong { color:var(--teal); }
+.node.blue { background:var(--blue-bg); border-color:#b3cad9; }
+.node.blue strong { color:var(--blue); }
+.node.amber { background:var(--amber-bg); border-color:#dec998; }
+.node.amber strong { color:var(--amber); }
+.arrow { padding-inline:.35rem; align-self:center; color:var(--teal); font-size:1.2rem; line-height:1; }
+.down { text-align:center; color:var(--teal); padding:.24rem; font-size:1.13rem; line-height:1.45; }
+.feedback { padding:.68rem .9rem; text-align:center; border:1px dashed #87aa9a; color:#215b4d; border-radius:.65rem; font-size:.92rem; }
+.geometry-lead { display:grid; grid-template-columns:1fr auto 1fr; align-items:stretch; }
+.geometry-lead .arrow { margin-inline:.2rem; }
+.carry { margin-top:.8rem; display:grid; grid-template-columns:1fr auto 1fr auto 1fr; gap:.17rem; align-items:stretch; }
+.methods { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; margin-top:1.25rem; }
+.method { padding:1.1rem 1.25rem; background:var(--paper); border-left:3px solid #438877; }
+.method p { font-size:.95rem; }
+.formula { display:block; margin-top:.75rem; font-weight:650; color:#144e45; }
+table { width:100%; border-collapse:collapse; margin-top:1.2rem; text-align:left; background:var(--paper); }
+caption { text-align:left; margin-bottom:.55rem; color:var(--muted); }
+th, td { padding:.75rem .95rem; border-bottom:1px solid var(--line); vertical-align:top; overflow-wrap:anywhere; }
+thead th { color:#264f44; background:#e7efe5; font-weight:700; }
+tbody th { width:24%; }
+code { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:.92em; overflow-wrap:anywhere; }
+.callout { margin-top:1.25rem; padding:1rem 1.15rem; background:var(--blue-bg); border:1px solid #bed5e2; border-radius:.65rem; }
+.callout p:first-child { margin-top:0; }
+.references { margin-top:2.2rem; padding-top:1.25rem; border-top:1px solid var(--line); }
+.references ul { margin:.55rem 0 0; padding-left:1.4rem; font-size:.92rem; }
+@media (max-width:43rem) {
+  .inputs,.branches,.track,.geometry-lead,.carry,.methods { grid-template-columns:1fr; }
+  .arrow { justify-self:center; transform:rotate(90deg); padding:.35rem 0; }
+  .hero nav { gap:.5rem 1rem; }
+  main { padding-top:2rem; }
+  section + section { margin-top:2.6rem; }
+  th,td { padding:.65rem .65rem; }
+  tbody th { width:29%; }
+}
+@page { size:A4; margin:12mm; }
+@media print {
+  :root { background:white; font-size:10pt; }
+  .wrapper { max-width:none; padding-inline:0; }
+  .hero { background:white; color:var(--ink); border-top:0; }
+  .hero .wrapper { padding:0 0 .6rem; }
+  .hero p { color:var(--muted); }
+  .hero nav { display:none; }
+  h1 { max-width:none; font-size:27pt; }
+  main { padding-top:1rem; padding-bottom:0; }
+  section + section { margin-top:1.5rem; }
+  figure,.method,.callout,tr { break-inside:avoid; }
+  h2,h3,caption { break-after:avoid; }
+  .diagram,.node { padding:.6rem; }
+  body { -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+}
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="wrapper">
+    <h1>WALL‑X Agent<br>任务规划与抓取闭环</h1>
+    <p>DeepSeek 决定当前该做什么，真实 WALL‑X 生成双臂动作。Agent 用相机和机器人状态复核任务进度，在抓取和搬运中修正动作或触发重抓。</p>
+    <nav aria-label="文档目录">
+      <a href="#architecture">整体框架</a>
+      <a href="#grasp">抓取与搬运</a>
+      <a href="#deployment">仿真与真机</a>
+      <a href="#evidence">实测与入口</a>
+    </nav>
+  </div>
+</header>
+<main class="wrapper">
+  <section id="architecture">
+    <h2>整体框架</h2>
+    <p class="intro">系统同时维护两层反馈。任务层检查当前步骤是否完成，动作层检查夹爪是否对准、物体是否抓稳。</p>
+    <figure aria-labelledby="architecture-caption">
+      <div class="diagram">
+        <div class="inputs">
+          <div class="node"><strong>任务指令与规则</strong><span>目标、处理顺序、排除项和验收条件</span></div>
+          <div class="node"><strong>机器人观测</strong><span>头部 RGB‑D、左右腕图、末端位姿、关节和夹爪状态</span></div>
+        </div>
+        <div class="down" aria-hidden="true">↓</div>
+        <div class="track">
+          <div class="node teal"><strong>StructAgent + DeepSeek</strong><span>读色卡，维护步骤和重试状态，发出当前子指令。</span></div>
+          <span class="arrow" aria-hidden="true">→</span>
+          <div class="node blue"><strong>真实 WALL‑X</strong><span>读取子指令、三路 RGB 和机器人状态，给出双臂末端与夹爪动作块。</span></div>
+          <span class="arrow" aria-hidden="true">→</span>
+          <div class="node"><strong>柏林站网关</strong><span>检查动作格式、有限值和夹爪量程，记录回包和耗时。</span></div>
+          <span class="arrow" aria-hidden="true">→</span>
+          <div class="node teal"><strong>动作反馈层</strong><span>用当前观测决定沿用或修正动作。执行后更新抓持状态。</span></div>
+        </div>
+        <div class="down" aria-hidden="true">↓</div>
+        <div class="feedback">机器人或仿真执行动作 → 采集新观测 ↺ 返回任务层和动作层</div>
+      </div>
+      <figcaption id="architecture-caption">图一　任务层周期性验收子步骤，动作层利用逐块反馈检查抓取与搬运。</figcaption>
+    </figure>
+    <p>开局从头图定位、放大并读取色卡，再把总任务拆成短指令。执行中按间隔或停滞状态触发图像复核。确认完成才推进，遇到误拿或扰动时重试或恢复，最后再整体检查。</p>
+    <table>
+      <caption>五个 Demo 由任务层维护的约束</caption>
+      <thead><tr><th scope="col">Demo</th><th scope="col">当前任务策略</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">D1 丝带卷装盒</th><td>按色卡顺序取卷，保护非目标卷，复核整卷入盒。</td></tr>
+        <tr><th scope="row">D2 垃圾分类</th><td>逐件匹配目标盘，复核是否放对盘以及瓶子是否直立。</td></tr>
+        <tr><th scope="row">D3 方块堆叠</th><td>按色序两两分组，从机器人左向右排堆。仿真评分检查顶块松爪后稳定 3 秒。</td></tr>
+        <tr><th scope="row">D4 掀巾取物</th><td>先确认毛巾离开遮挡区，再按当前 Case 取物或收纳。</td></tr>
+        <tr><th scope="row">D5 毛巾对折</th><td>按色序逐条处理，在桌面对折一次，松爪后复核整条入盒，再处理下一条。</td></tr>
+      </tbody>
+    </table>
+  </section>
+  <section id="grasp">
+    <h2>抓取与搬运算法</h2>
+    <figure aria-labelledby="grasp-caption">
+      <div class="diagram">
+        <div class="geometry-lead">
+          <div class="node blue"><strong>预测合爪位置</strong><span>从 WALL‑X 动作块找出可能合爪的动作行，根据提议位姿预测两指中点。</span></div>
+          <span class="arrow" aria-hidden="true">＋</span>
+          <div class="node teal"><strong>估计目标接触点</strong><span>头部 RGB‑D 反投影，按颜色、离桌高度和形状筛选。</span></div>
+        </div>
+        <div class="down" aria-hidden="true">↓</div>
+        <div class="branches">
+          <div class="node teal"><strong>对准且目标明确</strong><span>执行模型合爪动作，进入抓持复核。</span></div>
+          <div class="node blue"><strong>偏差可修正</strong><span>限幅修正平移，保持张爪，执行短段后重新观察。</span></div>
+          <div class="node amber"><strong>目标模糊或偏差过大</strong><span>候选模糊时沿用模型动作。满足条件的远距离合爪可被有限次拦截。</span></div>
+        </div>
+        <div class="carry">
+          <div class="node"><strong>抓持复核</strong><span>联合腕图、实测夹口、抬升和关节运动。</span></div>
+          <span class="arrow" aria-hidden="true">→</span>
+          <div class="node"><strong>搬运监控</strong><span>持续比较新腕图和夹口，结合张爪指令判断放置或失持。</span></div>
+          <span class="arrow" aria-hidden="true">→</span>
+          <div class="node"><strong>落放验收</strong><span>任务层检查落放。检测到硬物失持时，可回到当前目标重抓。</span></div>
+        </div>
+      </div>
+      <figcaption id="grasp-caption">图二　每个动作块都从 WALL‑X 的提议开始，传感器反馈决定当前块的处理方式。</figcaption>
+    </figure>
+    <div class="methods">
+      <article class="method">
+        <h3>合爪前对准</h3>
+        <p>用相机内外参将深度像素换成三维点。丝带卷取可见环壁，毛巾取可捏布边，方块从可见顶面估算夹持高度。把误差换到动作坐标系后限幅应用。</p>
+        <span class="formula">修正向量 = 目标接触点 − 预计两指中点</span>
+      </article>
+      <article class="method">
+        <h3>合爪后确认与恢复</h3>
+        <p>用新腕图观察目标是否还在指间，结合符合物体的实际夹口、末端抬升和关节位移。搬运期间连续检查；硬物失持后可以保留步骤、重新调用 WALL‑X 抓取。</p>
+      </article>
+    </div>
+  </section>
+  <section id="deployment">
+    <h2>仿真与真机接入</h2>
+    <table>
+      <thead><tr><th scope="col">链路</th><th scope="col">当前实现与验证边界</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">4090 联合仿真</th><td>真实 WALL‑X 同步推理，当前诊断轮每块执行前 <strong>8 行</strong>。柏林站网关校验并记录原始回包，仿真 Agent 负责 RGB‑D 纠偏和抓持复核。物体真值用于评分与离线复盘。</td></tr>
+        <tr><th scope="row">现场 harness</th><td>已接入结构化规划、回包校验和取证。D1、D3 可开启抓持反馈，检测到合爪后保持动作块尾部，等待下一帧。完整的头部 RGB‑D 三维纠偏仍需现场核对相机标定、坐标系、时间同步和实际夹口。</td></tr>
+        <tr><th scope="row">免训练强化学习</th><td>当前动作反馈采用几何修正和规则。预留的残差策略位置在 WALL‑X 回包之后，计划读取原始动作与实时观测并输出修正量。尚无经验证的兼容公开权重。</td></tr>
+      </tbody>
+    </table>
+  </section>
+  <section id="evidence">
+    <h2>实测怎么看</h2>
+    <div class="callout">
+      <p><strong>D1 C1</strong> 红卷抬高 <strong>3.9 cm</strong>，约一秒后滑回桌面，张爪动作出现在物体已经离手之后。故障点在抓起后的持物阶段。</p>
+      <p><strong>D3 C1</strong> 左爪第一次合拢距红块 <strong>36.8 cm</strong>，问题首先出现在目标对准和合爪时机。</p>
+      <p>此前 20 局配对实验中，闭环组得 <strong>8/100</strong>，基线得 <strong>14/100</strong>。局部纠偏有效的样例已有记录，整体提分仍待验证。</p>
+    </div>
+    <div class="references">
+      <h3>仓库入口</h3>
+      <ul>
+        <li>任务策略和读卡：<code>sim_x2real/agent/agent_struct.py</code>、<code>sim_x2real/agent/card.py</code></li>
+        <li>接触点修正和抓持判断：<code>sim_x2real/agent/rgbd_grasp.py</code></li>
+        <li>现场网关和标定：<code>onsite/onsite_harness.py</code>、<code>onsite/README.md</code></li>
+        <li>联合仿真和配对实验：<code>sim_x2real/agent/results/berlin_rgbd_wallx_2026-11-27.md</code>、<code>sim_x2real/agent/results/rgbd_closed_loop_2026-11-26.md</code></li>
+      </ul>
+    </div>
+  </section>
+</main>
+</body>
+</html>
