@@ -304,5 +304,55 @@ class ConversionTests(unittest.TestCase):
         self.assertIn("follow2_pos", state)
 
 
+class BlindDemoTests(unittest.TestCase):
+    """AGENT_BLIND_DEMO: wait for the scene plan, then keep the agent in the background as in the normal relay."""
+
+    def run_blind(self, decide):
+        from unittest.mock import patch
+
+        class Stub:
+            def __init__(self):
+                self.items, self.done, self.n = [{"c": "black"}], False, 0
+
+            def instruction_for(self, req, idle):
+                self.n += 1
+                return decide(self.n)
+
+        with patch.dict(os.environ, {"AGENT_BLIND_DEMO": "1"}), patch.object(agent_proxy, "make_agent", lambda g: Stub()):
+            a = oh.OnsiteAgent(agent_proxy)
+            a.reset("Put the tape roll into the brown box.")
+        self.addCleanup(a.pool.shutdown, wait=True, cancel_futures=True)
+        return a
+
+    def test_slow_or_failing_checks_after_the_plan_do_not_block_or_abort(self):
+        def decide(n):
+            if n == 2:
+                raise RuntimeError("transient DeepSeek error")
+            if n >= 3:
+                time.sleep(1.0)
+            return "put the black tape roll into the brown box"
+
+        a = self.run_blind(decide)
+        self.assertEqual(a.step(observation(), a.goal), "put the black tape roll into the brown box")
+        self.assertFalse(a.awaiting_scene_plan)
+        self.assertEqual(a.step(observation(), a.goal), "put the black tape roll into the brown box")
+        t0 = time.monotonic()
+        self.assertEqual(a.step(observation(), a.goal), "put the black tape roll into the brown box")
+        self.assertLess(time.monotonic() - t0, 0.5)
+
+    def test_a_scene_plan_error_still_ends_the_run(self):
+        from agent_struct import ScenePlanError
+
+        def decide(n):
+            if n == 2:
+                raise ScenePlanError("no box for the uncovered items")
+            return "lift the towel off and leave it on one side of the table"
+
+        a = self.run_blind(decide)
+        a.step(observation(), a.goal)
+        with self.assertRaises(ScenePlanError):
+            a.step(observation(), a.goal)
+
+
 if __name__ == "__main__":
     unittest.main()
