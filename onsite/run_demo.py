@@ -55,6 +55,35 @@ def client_command(args, goal):
     ]
 
 
+HOME_COMMAND = r"""
+source /opt/xr/bot/setup.bash >/dev/null 2>&1
+at_home() { timeout 10 ros2 service call /realtime_controller_manager/is_robot_at_home protocol/srv/RequestIsAtHome "{}" 2>&1 | grep -oE "res=(True|False)"; }
+if [ "$(at_home)" = res=True ]; then echo "already at home"; exit 0; fi
+if pgrep -f "[i]nfer_session|[s]tart_ex001" >/dev/null; then echo "an inference session is running"; exit 3; fi
+echo "requesting the official application homing"
+reply=$(timeout 60 ros2 service call /application/request/homing protocol/srv/RequestHoming "{}" 2>&1)
+echo "$reply" | grep -E "res=" || true
+echo "$reply" | grep -q "res=True, error_code=0" || { echo "homing was not accepted"; exit 4; }
+for i in $(seq 1 45); do
+    if [ "$(at_home)" = res=True ]; then echo "at home"; exit 0; fi
+    sleep 2
+done
+echo "home not reached within 90 s"; exit 5
+"""
+
+
+def home_robot(args, run_dir):
+    """Official application homing in the robot container, then wait until the controller reports home."""
+    log = run_dir / "homing.log"
+    print("正在回零……", flush=True)
+    with log.open("w") as out:
+        done = subprocess.run(["docker", "exec", args.container, "bash", "-c", HOME_COMMAND], stdout=out,
+                              stderr=subprocess.STDOUT, timeout=180)
+    if done.returncode:
+        raise RuntimeError(f"回零未完成，本轮不启动。请查看 {log}")
+    print("机器人已在零位。", flush=True)
+
+
 SENSOR_COMMAND = 'source /opt/xr/bot/setup.bash >/dev/null 2>&1; exec python3 -u -c "$1" "$2"'
 
 
@@ -178,6 +207,8 @@ def main():
     parser.add_argument("--seconds", type=int, default=480, help="client time limit in seconds (default: 480)")
     parser.add_argument("--port", type=int, default=8002, help="dedicated loopback relay port (default: 8002)")
     parser.add_argument("--container", default="ex001_client-robot_client-1")
+    parser.add_argument("--no-home", action="store_true",
+                        help="skip the official homing before the run (the robot must already be at home)")
     parser.add_argument("--no-sensors", action="store_true",
                         help="do not start the head-depth / gripper sensor bridge (no arm hints)")
     args = parser.parse_args()
@@ -197,7 +228,8 @@ def main():
             parser.error(f"找不到可读取的 {name} 文件，请检查 {path}")
         env[name] = str(path)
     try:
-        input("确认 WebUI 已结束上一轮、机器人已复位且本轮随机场景已摆好，按 Enter 开始。")
+        input("确认 WebUI 已结束上一轮、本轮场景已摆好、工作区无人，按 Enter 回零并开始。"
+              if not args.no_home else "确认 WebUI 已结束上一轮、机器人已复位且本轮随机场景已摆好，按 Enter 开始。")
         runs = HERE / "runs"
         runs.mkdir(exist_ok=True)
         run_dir = Path(tempfile.mkdtemp(prefix=time.strftime(f"%Y%m%d_%H%M%S_{args.demo}_"), dir=runs))
@@ -207,6 +239,8 @@ def main():
         for name, value in (("AGENT_FAST_RECHECK", "1"), ("DEEPSEEK_TIMEOUT", "30"), ("DEEPSEEK_RETRIES", "2")):
             env.setdefault(name, value)
         print(f"本轮日志位于 {run_dir}", flush=True)
+        if not args.no_home:
+            home_robot(args, run_dir)
         sensors = None if args.no_sensors else start_sensors(args, run_dir, env)
         try:
             run_demo(args, goal, run_dir, env)
@@ -216,6 +250,9 @@ def main():
     except KeyboardInterrupt:
         print("\n已请求停止。请在 WebUI 确认本轮已结束。", file=sys.stderr)
         return 130
+    except subprocess.TimeoutExpired:
+        print("启动或运行中断。回零超时，本轮未启动。", file=sys.stderr)
+        return 1
     except (EOFError, OSError, RuntimeError) as exc:
         print(f"启动或运行中断。{exc or type(exc).__name__}", file=sys.stderr)
         return 1
