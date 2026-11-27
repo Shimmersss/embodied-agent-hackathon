@@ -42,6 +42,19 @@
 
 ## 现场操作步骤
 
+### 单项盲测自测
+
+在运行原厂容器的 EX001 主机上，从项目根目录启动所选的一项。每次独立运行，现场摆放决定本轮内容。
+
+```bash
+python3 onsite/run_demo.py demo3 --dry-run
+onsite/.venv/bin/python onsite/run_demo.py demo3
+```
+
+入口为 `demo1`、`demo2`、`demo3`、`demo4`、`demo5`。摆好道具并在 WebUI 完成复位后，再按回车开始。D1、D3、D5 读取现场色卡，D2 按可见物品分类，D4 用掀开毛巾前后的画面识别露出的物品。D1 未摆色卡时只接受画面里唯一明确的胶带卷。裁判口头指定的额外限制需通过正式流程传入。
+
+脚本使用独立的本机中继端口 8002，默认限时 480 秒，分别保存动作审计、推理日志和客户端日志到 `onsite/runs/`。可用 `--port` 或 `--seconds` 修改。按 Ctrl+C 结束本轮，复位和下一次摆场仍通过现场流程进行。凭据沿用实机部署交接中的文件路径，也可用 `WALLX_HEADERS_FILE` 和 `DEEPSEEK_KEY_FILE` 指定。
+
 ```bash
 cd onsite
 read -rs WALLX_KEY; export WALLX_KEY      # 粘贴现场发的赛事 key（不回显）；不设就用 .env 第 9 行

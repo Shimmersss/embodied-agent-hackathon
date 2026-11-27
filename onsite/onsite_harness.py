@@ -104,6 +104,8 @@ class OnsiteAgent:
         self.sent_before = None
         self.awaiting_pick_plan = self.feedback is not None and bool(goal) and supported_task(goal)
         self.awaiting_design_plan = self.design_plan
+        self.blind_demo = os.environ.get("AGENT_BLIND_DEMO") == "1"
+        self.awaiting_scene_plan = self.blind_demo and bool(goal)
         if self.feedback is not None:
             self.feedback.reset()
 
@@ -164,17 +166,20 @@ class OnsiteAgent:
             self.future = self.pool.submit(self._run, req, self.idle)
         else:
             self.skipped += 1
-        waiting_for_plan = self.awaiting_design_plan or self.awaiting_pick_plan
+        waiting_for_plan = self.awaiting_scene_plan or self.awaiting_design_plan or self.awaiting_pick_plan
         try:
-            out = self.future.result(timeout=45 if self.awaiting_design_plan else 20 if self.awaiting_pick_plan else self.fast_wait)
+            plan_wait = 90 if self.blind_demo else 45 if self.awaiting_design_plan else 20 if self.awaiting_pick_plan else self.fast_wait
+            out = self.future.result(timeout=plan_wait)
         except concurrent.futures.TimeoutError:
+            if self.blind_demo:
+                raise TimeoutError("The observation-based demo decision timed out")
             if waiting_for_plan:
                 raise TimeoutError("The initial ordered task plan timed out")
             return self._instruction(req)
         except Exception as exc:          # LLM / agent failure: keep the last instruction, log, carry on
             self.future = None
             self.ap.log(event="onsite_agent_error", error=repr(exc))
-            if waiting_for_plan:
+            if waiting_for_plan or self.blind_demo:
                 raise
             return self._instruction(req)
         self.future = None
@@ -189,6 +194,9 @@ class OnsiteAgent:
             return None
         if out and out != self.ap.HOME:
             self.current = out
+        if self.awaiting_scene_plan and (not getattr(self.agent, "items", None) or self.current == self.goal):
+            raise ValueError("The current scene did not yield a demo plan")
+        self.awaiting_scene_plan = False
         if self.awaiting_design_plan and (not self.agent.items or self.current == self.goal):
             raise ValueError("Read the colour card before starting the ordered task")
         self.awaiting_design_plan = False
@@ -357,8 +365,15 @@ class OnsiteHarness(official.Harness):
         self.run_dir = run_dir
         self.guard_actions = guard_actions
         self.audit_actions = audit_actions
+        self.single_session = os.environ.get("AGENT_BLIND_DEMO") == "1"
+        self.session_claimed = False
 
     async def handle(self, downstream):
+        if self.single_session:
+            if self.session_claimed:
+                await downstream.close(code=1008, reason="This demo session has already been used")
+                return
+            self.session_claimed = True
         agent = self.agent_factory() if self.agent_factory else None    # fresh state per WebUI session
         index = 0
         session = f"{time.strftime('%H%M%S')}_{uuid4().hex[:8]}"

@@ -490,4 +490,36 @@ with patch.dict(os.environ, {"AGENT_VISUAL_ORDER": "1"}):
     assert sent == ["put the playing-card box onto the blue plate"], sent
     assert [item["c"] for item in a.items] == ["playing-card box", "battery"]
 
+with patch.dict(os.environ, {"AGENT_BLIND_DEMO": "1"}):
+    d4 = "Lift the large towel off. Pack the newly uncovered objects into the brown box."
+    ap, a, fake = load({"move": ["battery"], "box_side": "left"}, lambda ids, n: {}, [])
+    assert a.instruction_for({"instruction": d4, "views": {"camera_front": "YQ=="}}, False).startswith("lift the towel")
+    assert [item["c"] for item in a.items] == ["towel"] and not fake.systems
+    ask = fake.ask_json
+
+    def compare_frames(system, content, **kwargs):
+        images = [item["image_url"]["url"] for item in content if item["type"] == "image_url"]
+        assert images == ["data:image/jpeg;base64,YQ==", "data:image/jpeg;base64,Yg=="], images
+        return ask(system, content, **kwargs)
+
+    fake.ask_json = compare_frames
+    for _ in range(ap.CONFIRM):
+        a._apply({"camera_front": "Yg=="}, {"answers": {"cur": True}})
+    assert a.items[0]["status"] == "done" and a.command() == "put the battery into the brown box"
+
+    moves = [{"object": "AA battery", "plate": "blue"}, {"object": "aluminum can"},
+             {"object": "paper ball"}, {"object": "marker pen", "plate": "red"}]
+    ap, a, fake = load({"move": moves}, lambda ids, n: {}, [])
+    drive(a, "Sort the visible waste onto the matching plates.", 1)
+    assert {item["cmds"][0] for item in a.items} == {
+        "put the AA battery onto the red plate", "put the aluminum can onto the blue plate",
+        "put the paper ball onto the yellow plate",
+    }
+
+    for absent in (True, False):
+        ap, a, fake = load({"items": ["red"], "present": ["red"], "card_absent": absent, "tape_count": 1},
+                           lambda ids, n: {}, [])
+        a.instruction_for({"instruction": D1, "views": {"camera_front": "Yg=="}}, False)
+        assert bool(a.items) == absent
+
 print("STRUCT OK")

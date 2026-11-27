@@ -139,6 +139,10 @@ OBJ_WORDS = {      # canonical name -> words the LLM may use
     "hand towel": ["hand towel", "small towel", "hand-towel"],
 }
 PLATES = ("red", "blue", "yellow", "pink")
+BLIND_WASTE_PLATES = {
+    "battery": "red", "AA battery": "red", "drink bottle": "blue",
+    "playing-card box": "blue", "aluminum can": "blue", "tissue pack": "yellow", "paper ball": "yellow",
+}
 
 
 def norm_obj(word: str) -> str | None:
@@ -350,6 +354,8 @@ class StructAgent(SuperAgent):
         self.checked_demo = False
         self.checks = 0
         self.confirm_hold = os.environ.get("AGENT_CONFIRM_HOLD") == "1"
+        self.blind_demo = os.environ.get("AGENT_BLIND_DEMO") == "1"
+        self.d4_before: str | None = None
 
     # ------------------------------------------------------------------ helpers
     def _d(self):
@@ -462,6 +468,10 @@ class StructAgent(SuperAgent):
                     break
         raw_bars = list((card or {}).get("bars", [])) if card and card.get("found") else []
         bars = [norm(self.demo, b) for b in raw_bars]
+        unread_card = self.blind_demo and refers_to_card and (not bars or not all(bars) or len(set(bars)) != len(bars))
+        if unread_card and self.demo != "d1":
+            ap.log(event="ordered_card_unresolved", demo=self.demo, card=bars)
+            return
         text = f"Task: {self.task}\n"
         if bars:
             shown = [b or f"{r} (map it to one of the colour words)" for b, r in zip(bars, raw_bars)]
@@ -470,11 +480,21 @@ class StructAgent(SuperAgent):
             else:
                 text += f"Colour card, top to bottom (read from a zoomed crop, reliable): {shown}\n"
         text += "Head camera image:"
-        out = self.llm.ask_json(PARSE.format(colours=", ".join(d["colours"]), obj=d["obj"], hints=HINTS[self.demo]),
+        prompt = PARSE.format(colours=", ".join(d["colours"]), obj=d["obj"], hints=HINTS[self.demo])
+        if unread_card:
+            prompt += (' Add "card_absent": true only if the entire active tabletop is visible and you are certain '
+                       'there is no colour card, and "tape_count": the number of distinct physical tape rolls. '
+                       'A clipped or unreadable card is not absent. With no card, select a roll only if exactly '
+                       'one eligible tape roll is visible.')
+        out = self.llm.ask_json(prompt,
                                 [{"type": "text", "text": text}] + self._views(views, ("camera_front",)), max_tokens=3000)
         items = [c for c in (norm(self.demo, x) for x in out.get("items", [])) if c]
         present = [c for c in (norm(self.demo, x) for x in out.get("present", [])) if c]
         exclude = [c for c in (norm(self.demo, x) for x in out.get("exclude", [])) if c]
+        if unread_card and (bars or out.get("card_absent") is not True or out.get("tape_count") != 1
+                            or len(items) != 1 or items != present):
+            ap.log(event="ordered_card_unresolved", demo=self.demo, card=bars)
+            return
         if refers_to_card:          # a colour read twice: the later bar is unknown, not a duplicate roll
             bars = [b if b not in bars[:i] else None for i, b in enumerate(bars)]
         if None in bars and refers_to_card:
@@ -525,23 +545,46 @@ class StructAgent(SuperAgent):
         ap.log(event="plan", variant="struct", demo=self.demo, items=uniq, exclude=self.exclude, present=present,
                stacked=out.get("stacked"), notes=out.get("notes"), card=bars)
 
-    def parse_steps(self, views: dict):
+    def parse_steps(self, views: dict, *, after_uncover: bool = False):
         """D2 / D4: the LLM names what to move (fixed vocabulary), code checks it and builds the steps; D5 from text."""
         box_side, move, exclude, notes = None, [], [], None
+        if self.blind_demo and self.demo == "d4" and not after_uncover:
+            self.d4_before = views.get("camera_front")
+            if not self.d4_before:
+                raise ValueError("The head camera is required to identify newly uncovered objects")
+            self.items = [dict(item_steps("d4", [], None)[0], status="todo", tries=0, since=0, alt=0)]
+            self._save(views, "before_uncover")
+            return
         if self.demo in ("d2", "d4"):
             visual_order = os.environ.get("AGENT_VISUAL_ORDER") == "1"
             detail = (", each with its plate colour: [{\"object\": \"...\", \"plate\": \"red|blue|yellow|pink\"}] "
                       "(the plate the task assigns it to)") if self.demo == "d2" else " into the brown box"
             vocab = "battery, drink bottle, playing-card box, tissue pack, marker pen" if self.demo == "d2" else \
                 "towel, battery, tissue pack, playing-card box, red tape roll, hand towel"
+            if self.blind_demo and self.demo == "d2":
+                vocab = ", ".join((*BLIND_WASTE_PLATES, "marker pen"))
+            context = [{"type": "text", "text": f"Task: {self.task}\nHead camera image:"}]
+            if self.blind_demo and self.demo == "d2":
+                context[0]["text"] += ("\nName only objects actually visible in the image. Use 'battery' "
+                                       "for the larger D-cell and 'AA battery' for a small AA cell. "
+                                       "Leave objects out if their identity is uncertain.")
+            if after_uncover:
+                context = [{"type": "text", "text": f"Task: {self.task}\nHead camera before uncovering:"},
+                           image_part(self.d4_before),
+                           {"type": "text", "text": "Head camera after uncovering. Compare the two images. Put only "
+                            "identifiable newly exposed objects into a visible open brown box. If there is no "
+                            "visible brown box, return no move targets and null box_side. Never guess hidden objects."}]
             out = self.llm.ask_json(PARSE_STEPS.format(vocab=vocab, move_detail=detail) + (VISUAL_ORDER if visual_order else ""),
-                                    [{"type": "text", "text": f"Task: {self.task}\nHead camera image:"}] +
-                                    self._views(views, ("camera_front",)), max_tokens=3000)
+                                    context + self._views(views, ("camera_front",)), max_tokens=3000)
             notes = out.get("notes")
             box_side = out.get("box_side") if out.get("box_side") in ("left", "right") else None
             for m in out.get("move", []):
                 if self.demo == "d2" and isinstance(m, dict):
                     n, p = norm_obj(m.get("object", "")), str(m.get("plate", "")).lower()
+                    if self.blind_demo:
+                        label = str(m.get("object", "")).lower().strip()
+                        n = next((name for name in BLIND_WASTE_PLATES if name.lower() == label), None)
+                        p = BLIND_WASTE_PLATES.get(n)
                     if n and n != "marker pen" and p in PLATES and n not in [x["object"] for x in move]:
                         move.append({"object": n, "plate": p})
                 elif self.demo == "d4":
@@ -558,7 +601,14 @@ class StructAgent(SuperAgent):
             if not visual_order:
                 key = lambda m: EASY_FIRST.index(m["object"] if isinstance(m, dict) else m) if (m["object"] if isinstance(m, dict) else m) in EASY_FIRST else 9   # noqa: E731
                 move = sorted(move, key=key)
-            self.items = [dict(st, status="todo", tries=0, since=0, alt=0) for st in item_steps(self.demo, move, box_side, self.task or "")]
+            if after_uncover:
+                if bool(move) != (box_side is not None):
+                    raise ValueError("The box and uncovered targets could not both be identified")
+                steps = item_steps("d4", move, box_side)[1:]
+                self.items.extend(dict(st, status="todo", tries=0, since=0, alt=0) for st in steps)
+                self.d4_before = None
+            else:
+                self.items = [dict(st, status="todo", tries=0, since=0, alt=0) for st in item_steps(self.demo, move, box_side, self.task or "")]
         else:
             ordered_card = self.single_fold or "card" in self.task.lower()
             order = self.d5_order(views, count=card_count(self.task), strict=self.single_fold) if ordered_card else None
@@ -766,6 +816,8 @@ class StructAgent(SuperAgent):
             self.runs.pop("cur", None)
             self.history.append({"step": it["c"], "result": "done"})
             ap.log(event="item_done", item=self.k, colour=it["c"], chunks=self.chunks)
+            if self.d4_before and it["kind"] == "towel":
+                self.parse_steps(views, after_uncover=True)
             self._next()
             return
         if self.demo == "d1" and self.ordered:
