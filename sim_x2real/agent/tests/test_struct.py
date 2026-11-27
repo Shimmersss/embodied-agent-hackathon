@@ -580,6 +580,25 @@ with patch.dict(os.environ, {"AGENT_FAST_RECHECK": "1"}):
     a.external += [("wrong_roll", "red"), ("wrong_roll", "green")]  # the current roll / an unknown colour: no change
     assert a.instruction_for(req, False) == a.command() and a.fix is None and not a.external
 
+    # Run 4: a placement verdict pending when a pickup-check correction arrives must not keep the arms still.
+    ap, a, fake = load({"items": ["red", "black"]}, first_yes, ["red", "black"])
+    ap.VERIFY_EVERY = 6
+    a.instruction_for(req, False)
+    until(a, fake, lambda: fake.systems.count("check") == 2)
+    assert a.hold_reason == "placement", a.hold_reason
+    a.since_check = -99                                              # the confirming look has not come back yet
+    a.external.append(("wrong_roll", "black"))
+    sent = a.instruction_for(req, False)
+    assert sent == "put the black tape roll back on the table" and a.hold_reason is None, (sent, a.hold_reason)
+
+    # "dropped": the relay released the roll in place; held-roll streaks are forgotten, no correction follows.
+    ap, a, fake = load({"items": ["red", "black"]}, lambda ids, n: {"cur": False, "free": True}, ["red", "black"])
+    a.instruction_for(req, False)
+    a.runs["holds1"] = 1
+    a.external.append(("dropped", "black"))
+    sent = a.instruction_for(req, False)
+    assert not a.runs.get("holds1") and a.fix is None and sent == a.command(), (a.runs, a.fix, sent)
+
     # A check reply without answers is a failed check, not "no" to every question.
     ap, a, fake = load({"items": ["red"]}, lambda ids, n: {}, ["red"])
     fake.ask_json = lambda system, content, **kw: {"seen": None} if "yes / no questions" in system else {}
