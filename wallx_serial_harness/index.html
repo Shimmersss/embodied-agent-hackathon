@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>串行任务控制台 · 量子 1 号 Pro</title>
+  <style>
+    :root{color-scheme:dark;--bg:#0f151b;--panel:#17212a;--line:#2b3c48;--text:#edf5f5;--muted:#a4b7bf;--accent:#6de3c5;--warn:#ffc58b}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px system-ui,'Microsoft YaHei',sans-serif}
+    main{max-width:1500px;margin:auto;padding:clamp(14px,3vw,32px)}header,.heading,.actions,.progress-text{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+    h1{font-size:clamp(24px,3vw,32px);margin:0}h2{font-size:16px;margin:0}p{margin:0;overflow-wrap:anywhere}small,.muted{color:var(--muted)}
+    .badge{border:1px solid var(--line);border-radius:22px;padding:6px 10px;color:var(--muted)}.badge.good{color:var(--accent)}
+    .grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:15px;margin-top:15px}
+    .card{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:16px}
+    .cameras{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}figure{margin:0;min-width:0}
+    figcaption{display:flex;justify-content:space-between;gap:6px;margin:0 0 6px}img{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:#0b1014;border-radius:6px}
+    label{display:block;margin:12px 0 5px;color:var(--muted)}textarea{display:block;width:100%;min-height:80px;resize:vertical;color:var(--text);background:#10191f;border:1px solid var(--line);padding:10px;border-radius:7px;font:inherit}
+    button{padding:8px 14px;border:1px solid transparent;border-radius:7px;background:var(--accent);color:#0c2621;font:inherit;font-weight:650;cursor:pointer}button.secondary{background:transparent;border-color:var(--line);color:var(--text)}button:disabled{opacity:.45;cursor:default}
+    .actions{margin-top:10px;justify-content:flex-start}.error{color:var(--warn);margin-top:7px;font-size:12px}
+    .field{margin-top:12px;line-height:1.5}.field p{margin-top:3px}.steps{padding-left:20px;margin:7px 0 0}.steps li{padding:3px 0;overflow-wrap:anywhere}.steps small{display:block}.steps a{color:var(--accent)}.active{color:var(--accent)}
+    .view{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}.view ul{margin:5px 0;padding-left:20px}.view li{overflow-wrap:anywhere}.view li.unconfirmed{color:var(--warn)}[hidden]{display:none!important}
+    .metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0}.metrics div{border-left:2px solid var(--line);padding-left:7px}.metrics b{display:block;color:var(--accent);font:650 19px ui-monospace,monospace}
+    progress{width:100%;height:11px;accent-color:var(--accent)}.progress-text{margin:0 0 2px;color:var(--muted);font-size:12px}
+    ol.timeline{list-style:none;padding:0;margin:9px 0 0;max-height:280px;overflow:auto}.timeline li{border-bottom:1px solid var(--line);padding:7px 0;line-height:1.5}.timeline time{font-variant-numeric:tabular-nums;color:var(--muted);margin-right:8px}.timeline span{display:block;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+    @media(max-width:850px){.grid{grid-template-columns:1fr}}@media(max-width:430px){.metrics{grid-template-columns:1fr 1fr}.card{padding:12px}}
+  </style>
+</head>
+<body>
+<main>
+  <header><h1 id="title">串行任务控制台</h1><span class="badge" id="camera-status">连接相机中</span></header>
+  <div class="grid">
+    <section class="card">
+      <div class="heading"><h2>实时视角</h2><small>量子 1 号 Pro</small></div>
+      <div class="cameras">
+        <figure><figcaption>头部前视 <small id="age0"></small></figcaption><img id="cam0" alt="头部相机"></figure>
+        <figure><figcaption>胸部前视 <small id="age3"></small></figcaption><img id="cam3" alt="胸部相机"></figure>
+        <figure><figcaption>左腕 <small id="age1"></small></figcaption><img id="cam1" alt="左腕相机"></figure>
+        <figure><figcaption>右腕 <small id="age2"></small></figcaption><img id="cam2" alt="右腕相机"></figure>
+      </div>
+    </section>
+    <section class="card">
+      <div class="heading"><h2>任务</h2><span class="badge" id="phase">等待任务</span></div>
+      <form id="goal-form">
+        <label for="goal">任务文本（中文或英文）</label>
+        <textarea id="goal" maxlength="2000" required placeholder="输入机器人要完成的任务"></textarea>
+        <div class="actions">
+          <button id="start" type="submit" disabled>检查视野并开始</button>
+          <button class="secondary" type="button" id="stop" disabled>停止</button>
+          <button class="secondary" type="button" id="reset" disabled hidden>双臂复位</button>
+          <small id="reset-status" role="status"></small>
+        </div>
+        <p class="field muted" id="preview-note" hidden>核查任务所需物体，按需调整头部俯仰，预演结束后自动停止。</p>
+        <p class="error" id="error" role="status"></p>
+      </form>
+      <div class="field"><small>当前任务</small><p id="submitted">—</p><p class="muted" id="translation"></p></div>
+      <div class="view" id="view" hidden>
+        <div class="heading"><h2>头部视野检查</h2><small id="view-status"></small></div>
+        <ul class="steps" id="view-objects"></ul>
+        <p id="view-plan" class="active"></p><p id="view-reason" class="muted"></p>
+        <small id="view-last-motion"></small>
+      </div>
+      <div class="field" id="cue" hidden><small id="cue-title"></small><p id="cue-order" class="active"></p></div>
+      <div class="field"><small id="steps-title">串行子任务</small><ol class="steps" id="steps"></ol></div>
+      <div class="field" id="instruction-field"><small>当前发给 WALL‑X 的指令</small><p class="active" id="instruction">—</p></div>
+    </section>
+  </div>
+  <div class="grid">
+    <section class="card" id="wallx-progress">
+      <div class="heading"><h2>WALL‑X 执行进度</h2><small id="deadline"></small></div>
+      <div class="metrics">
+        <div><small>已请求</small><b id="requested">0</b></div><div><small>已返回</small><b id="returned">0</b></div>
+        <div><small>已执行</small><b id="completed">0</b></div><div><small>最近 API 往返</small><b id="latency">—</b></div>
+      </div>
+      <div class="progress-text"><span id="batch">尚未执行</span><span id="batch-count"></span></div>
+      <progress id="progress" max="1" value="0" aria-label="本次复核前已执行的动作段"></progress>
+      <div class="field"><small id="review-label">最近一次 DeepSeek 复核</small><p id="review">—</p></div>
+    </section>
+    <section class="card">
+      <div class="heading"><h2>执行时间线</h2><small id="home"></small></div>
+      <ol class="timeline" id="timeline"></ol>
+    </section>
+  </div>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const set = (id, text) => { $(id).textContent = text; };
+  const phases = {planning:'转译与规划',checking_view:'检查任务物体',adjusting_view:'自动调整视野',reading_cue:'读取现场线索',preview_done:'预演完成 · 已停止',preview_blocked:'预演已停止 · 有物体未确认',connecting:'等待机器人连接',executing:'执行中',reviewing:'复核中',stopping:'正在停止',homing:'双臂回零',done:'已完成',failed:'已停止 · 异常',cancelled:'已停止'};
+  const verdicts = {done:'通过',continue:'继续',uncertain:'无法确认，已停止',blocked:'停止'};
+  const visibilityLabels = {visible:'可见',partial:'部分可见',missing:'未看到',uncertain:'无法确认'};
+  const baseLabels = {forward:'前移',backward:'后退',turn_left:'左转',turn_right:'右转'};
+  const versions = [0,0,0,0];
+  let snapshot = '', viewSnapshot = '', requestPending = false, lastState = null, localError = '';
+  function updateButtons() {
+    const state = lastState;
+    const resetting = state?.reset?.phase === 'homing';
+    $('start').disabled = !state || state.busy || state.hold || requestPending;
+    $('stop').disabled = !state?.busy || resetting || ['stopping','homing'].includes(state.run?.phase) || requestPending;
+    $('reset').disabled = !state?.reset || state.head_preview || state.busy || requestPending;
+  }
+  function renderView(run, preview) {
+    const evidence = run?.visibility, phase = run?.phase;
+    const key = JSON.stringify([phase, evidence, run?.required_objects, run?.view_moves]);
+    if (key === viewSnapshot) return;
+    viewSnapshot = key;
+    $('view').hidden = !run?.required_objects?.length;
+    const summary = evidence ? `已确认 ${evidence.objects.filter(item => item.status === 'visible').length} / ${evidence.objects.length}` : '';
+    const progress = phase === 'adjusting_view' ? '调整中' : ['checking_view','reading_cue'].includes(phase) ? '检查中' : '';
+    set('view-status', [progress, summary].filter(Boolean).join(' · '));
+    $('view-objects').replaceChildren();
+    for (const item of (evidence?.objects || (run?.required_objects || []).map(name => ({name})))) {
+      const li = document.createElement('li');
+      li.textContent = `${item.name} · ${visibilityLabels[item.status] || '待检查'}${item.evidence ? ' · ' + item.evidence : ''}`;
+      li.classList.toggle('unconfirmed', Boolean(item.status && item.status !== 'visible'));
+      $('view-objects').append(li);
+    }
+    const move = evidence?.base, head = evidence?.head;
+    const headMove = head?.delta_deg ? `头部${head.direction === 'down' ? '低头' : '抬头'} ${Math.abs(head.delta_deg)}°` : '头部保持';
+    const baseMove = move?.amount ? `底盘${baseLabels[move.direction]} ${move.amount}${move.unit === 'deg' ? '°' : ' cm'}` : '底盘保持';
+    set('view-plan', phase === 'adjusting_view' ? (preview ? headMove : `${headMove} · ${baseMove}`) : '');
+    set('view-reason', evidence?.reason || '');
+    const lastMotion = run?.view_moves?.at(-1);
+    set('view-last-motion', lastMotion?.message || '');
+  }
+  function render(state) {
+    const run = state.run;
+    const preview = state.head_preview;
+    const resetPhase = state.reset?.phase;
+    set('title', preview ? '头部与任务规划预演' : '串行任务控制台');
+    set('start', preview ? '开始预演' : '检查视野并开始');
+    $('preview-note').hidden = !preview;
+    $('instruction-field').hidden = preview;
+    $('wallx-progress').hidden = preview;
+    $('reset').hidden = preview;
+    set('reset-status', resetPhase === 'homing' ? '正在双臂复位' : resetPhase === 'done' ? '双臂已回零，控制器待机' :
+      resetPhase === 'failed' ? '复位未确认' : state.hold && !preview ? '控制已锁定' : '');
+    set('camera-status', state.camera_connected ? '相机已连接' : '相机重连中');
+    $('camera-status').classList.toggle('good', state.camera_connected);
+    set('phase', phases[run?.phase] || '等待任务');
+    set('error', localError || state.reset?.error || (resetPhase === 'done' || resetPhase === 'homing' ? '' : run?.error) || '');
+    set('submitted', run?.goal || '—');
+    set('translation', run?.translation || '');
+    renderView(run, preview);
+    $('cue').hidden = !run?.cue;
+    set('cue-title', run?.cue ? `${run.cue.name} · ${run.cue.order}` : '');
+    set('cue-order', run?.cue_entries?.length ? run.cue_entries.join(' → ') : '等待完整识别');
+    set('steps-title', run?.phase === 'preview_blocked' && run.subtasks.length ? '串行子任务（视野待确认）' : '串行子任务');
+    set('instruction', run?.instruction || '—');
+    set('deadline', run?.remaining == null ? '' : `本子任务剩余 ${Math.floor(run.remaining/60)}:${String(run.remaining%60).padStart(2,'0')}`);
+    for (const key of ['requested','returned','completed']) set(key, run?.[key] || 0);
+    const lastApi = run?.events.findLast(event => event.kind === 'wallx');
+    set('latency', lastApi ? `${lastApi.api_ms} ms` : '—');
+    const gripperReview = run?.review_trigger === 'gripper_transition';
+    const reviewInterval = gripperReview ? 1 : (run?.review_after_segments ?? 10);
+    const unit = reviewInterval === 1 ? '段' : '批';
+    set('batch', run?.batch ? [`子任务 ${run.step + 1} · 第 ${run.batch} ${unit}`, run.activity].filter(Boolean).join(' · ') : '尚未执行');
+    set('batch-count', run?.batch ? `${run.batch_completed || 0} / ${reviewInterval} 段` : '');
+    $('progress').max = reviewInterval;
+    $('progress').value = run?.batch_completed || 0;
+    set('review-label', gripperReview ? 'DeepSeek 复核 · 夹爪开合触发' : '最近一次 DeepSeek 复核');
+    set('review', run?.last_review ? `${verdicts[run.last_review.status]} · ${run.last_review.reason}` : '—');
+    set('home', run?.homed === true ? '回零已确认' : run?.homed === false ? '回零未确认' : '');
+    for (const [i, camera] of state.cameras.entries()) {
+      if (camera.version && camera.version !== versions[i]) {
+        versions[i] = camera.version;
+        $('cam'+i).src = `/frame/${i}?v=${camera.version}`;
+      }
+      set('age'+i, camera.age === null ? '等待画面' : camera.age > 2 ? `${camera.age} 秒前` : '实时');
+    }
+    const key = JSON.stringify([run?.subtasks, run?.step, run?.events]);
+    if (key === snapshot) return;
+    snapshot = key;
+    $('steps').replaceChildren();
+    for (const [index, step] of (run?.subtasks || []).entries()) {
+      const li = document.createElement('li'), criterion = document.createElement('small');
+      li.textContent = `${step.status === 'done' ? '✓ ' : ''}${step.instruction}`;
+      if (index === run.step && step.status === 'pending') li.className = 'active';
+      criterion.textContent = step.check;
+      li.append(criterion);
+      if (step.evaluator_url) {
+        const info = document.createElement('small');
+        const link = document.createElement('a');
+        link.href = step.evaluator_url;
+        link.textContent = '下载评测器';
+        info.append('夹爪开合触发 · ', link);
+        li.append(info);
+      }
+      $('steps').append(li);
+    }
+    $('timeline').replaceChildren();
+    for (const event of (run?.events || []).slice().reverse()) {
+      const li = document.createElement('li'), when = document.createElement('time'), detail = document.createElement('span');
+      when.textContent = new Date(event.time * 1000).toLocaleTimeString('zh-CN',{hour12:false});
+      li.append(when, document.createTextNode(event.message));
+      if (event.kind === 'wallx') detail.textContent = `${event.rows} 步 · API ${event.api_ms} ms${event.infer_ms == null ? '' : ` · 模型 ${Math.round(event.infer_ms)} ms`}`;
+      else if (event.ms != null) detail.textContent = `复核耗时 ${event.ms} ms`;
+      else if (event.instruction) detail.textContent = event.instruction;
+      if (detail.textContent) li.append(detail);
+      $('timeline').append(li);
+    }
+  }
+  async function update() {
+    try {
+      const response = await fetch('/state', {cache:'no-store'});
+      if (!response.ok) throw new Error();
+      lastState = await response.json();
+      render(lastState);
+    } catch { lastState = null; set('camera-status','面板服务断开'); }
+    updateButtons();
+    setTimeout(update, 350);
+  }
+  async function command(path, body) {
+    requestPending = true; localError = ''; updateButtons();
+    try {
+      const response = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+      if (!response.ok) throw new Error(await response.text());
+    } catch (error) { localError = error.message; set('error', localError); }
+    requestPending = false;
+  }
+  $('goal-form').addEventListener('submit', event => {event.preventDefault(); command('/start', {goal:$('goal').value});});
+  $('stop').addEventListener('click', () => command('/stop', {}));
+  $('reset').addEventListener('click', () => {
+    const held = lastState?.hold === true;
+    if (held && !window.confirm('上一轮停止或回零未获确认。请在现场确认机器人已停止，再启动双臂复位。')) return;
+    command('/reset', {confirmed_stopped: held});
+  });
+  update();
+</script>
+</body>
+</html>
