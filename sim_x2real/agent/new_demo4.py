@@ -129,6 +129,7 @@ UNCOVER_PROMPT += EXPOSED_PROMPT
 TOSS = "scripted towel toss"
 TOWEL_LIFT = "Lift the large towel straight up."
 EXPOSED_ENOUGH = 4  # items visible in one look when the task gives no count: stop fussing with the towel
+LOOK_TIMEOUT_S = 45
 MAX_TOSS_ROUNDS = 5  # tosses before the plan accepts whatever is visible (empty tosses cost about 6.5 s each)
 TOSS_TRIGGER_Z = 0.07  # every holding arm measured this high above its starting pose: the towel is off the table
 # Measured grasp while uncovering (normalized jaw, metres above the starting pose): a jaw that opened near the table and
@@ -154,8 +155,12 @@ SIDEWAYS = {"left": 1.0, "right": -1.0}  # +y is the robot's left in each arm fr
 
 class TowelToss:
     """Precomputed rows once the lifted towel is in the air. One arm keeps the towel: it lifts it high, carries it
-    sideways toward the side away from the box, lowers it, opens and rises. The other arm opens first (when both held
-    a corner) and moves up out of the way. The relay forwards `valid` rows per request in place of WALL-X's reply."""
+    out to ITS OWN side (left arm left, right arm right), lowers it, opens and rises. The other arm only opens its jaw
+    where it is. The arm on the side away from the box carries (the toss starts only with both jaws on the towel).
+    The relay forwards `valid` rows per request in place of WALL-X's reply.
+
+    Never toward the other arm: 11-28 15:35 the left arm alone held the towel and was sent 0.32 m to the robot's
+    right (the side away from the box) and hit the right arm. `_check_clearance` refuses any such rows."""
 
     def __init__(self, state, carriers, side):
         import numpy as np
@@ -168,7 +173,7 @@ class TowelToss:
         p = start[self.carrier]
         lift_z = min(max(p[2] + 0.06, TOSS_LIFT_Z), 0.42)
         x = min(max(p[0], TOSS_REACH_X[0]), TOSS_REACH_X[1])
-        y = p[1] + SIDEWAYS[side] * TOSS_SWEEP_M
+        y = p[1] + SIDEWAYS[self.carrier] * TOSS_SWEEP_M  # outward only, whatever side the box is on
         targets = {}
         for arm in ARM_KEYS:
             q = start[arm]
@@ -177,8 +182,8 @@ class TowelToss:
                                 ((x, y, TOSS_RELEASE_Z), 0.0, 6), (None, TOSS_OPEN, 10),
                                 (None, TOSS_OPEN, 15), ((x, y, TOSS_AFTER_Z), TOSS_OPEN, 6)]
             else:
-                up = (q[0], q[1], q[2] + 0.08)
-                targets[arm] = [(q[:3], TOSS_OPEN, 6), (up, TOSS_OPEN, 6)] + [(None, TOSS_OPEN, 1)] * 5
+                # the other hand only opens where it is: tossing right is the right hand's job alone (and vice versa)
+                targets[arm] = [(q[:3], TOSS_OPEN, 6)] + [(None, TOSS_OPEN, 1)] * 6
         current = {arm: np.r_[self._clip(arm, start[arm][:3]), min(max(start[arm][6], 0.0), TOSS_OPEN)] for arm in ARM_KEYS}
         out = {arm: [] for arm in ARM_KEYS}
         for step in range(len(targets["left"])):
@@ -198,7 +203,21 @@ class TowelToss:
             rows = np.asarray(rows)
             rotation = np.tile(start[arm][3:6], (len(rows), 1))
             self.rows[ARM_KEYS[arm]] = np.column_stack((rows[:, :3], rotation, rows[:, 3]))
+        self._check_clearance(start)
         self.cursor = 0
+
+    def _check_clearance(self, start):
+        """The gap between the arms may only grow: the carrier never moves inward of where it started, the free
+        arm never leaves its x/y. Raises ValueError (the toss is skipped) otherwise."""
+        np = self.np
+        for arm, key in ARM_KEYS.items():
+            rows = self.rows[key]
+            if arm == self.carrier:
+                inward = (rows[:, 1] - start[arm][1]) * SIDEWAYS[arm]
+                if inward.min() < -0.002:
+                    raise ValueError(f"toss would move the {arm} arm {-inward.min():.3f} m toward the other arm")
+            elif np.abs(rows[:, :2] - start[arm][:2]).max() > 0.002:
+                raise ValueError(f"toss would move the free {arm} arm sideways")
 
     @staticmethod
     def _clip(arm, xyz):
@@ -303,7 +322,10 @@ class NewDemo4Agent(StructAgent):
 
     def __init__(self):
         super().__init__()
-        self.llm.timeout = min(self.llm.timeout, 25)
+        # Every look runs beside the motion, so a slow answer beats a timeout (11-28 15:14: 5-20 s replies, a
+        # quarter cut off at 25 s, and the last item was never confirmed). Set directly: the relay's
+        # DEEPSEEK_TIMEOUT=30 cap is meant for the structured demos, which wait on their looks.
+        self.llm.timeout = LOOK_TIMEOUT_S
         self.checks = self.bad_looks = self.move_chunks = 0
         self.streaks = {}
         self.last_picture = None
@@ -338,6 +360,10 @@ class NewDemo4Agent(StructAgent):
         self.grasp = dict.fromkeys(ARM_KEYS)  # per arm: None, "open" near the table, "closed" there after opening
         self.after_toss = False
         self.box_hint = None
+        # The toss starts only once both jaws hold the towel; then the hand on the side away from the box keeps it
+        # and carries it out to its own side (box left -> right hand to the right; right when the box side cannot
+        # be read), and the other hand lets go. Never toward the box, never across (operator rules, 11-28).
+        self.carry_side = None
         self.pending_phase = self.pending_front = None
 
     def _ask(self, prompt, parts):
@@ -438,9 +464,10 @@ class NewDemo4Agent(StructAgent):
             "toss_gripper": gripper if towel in ("held", "lifted") and gripper in ("left", "right", "both") else None,
             "toss_state": self.state if state is None else state,
             "exposed": sorted({item for item in exposed if item in OBJECTS}) if isinstance(exposed, list) else []}
-        if case_one and towel in ("held", "lifted") and gripper != "both":
-            self.look_extra["toss_gripper"] = None  # A-board Case 1: keep asking for the second corner
-            towel = "unclear"
+        if towel in ("held", "lifted") and gripper != "both":
+            self.look_extra["toss_gripper"] = None  # the toss needs both jaws on the towel
+            if case_one:
+                towel = "unclear"  # A-board Case 1: keep asking for the second corner
         if self.phase == "uncover" and towel == "parked" and gripper != "none":
             towel = "unclear"
         self.held_targets = {item for item, location in objects.items() if location == "held"}
@@ -483,12 +510,23 @@ class NewDemo4Agent(StructAgent):
         self.streaks[key] = self.streaks.get(key, 0) + 1 if condition else 0
         return self.streaks[key] >= 2
 
-    def _select(self):
-        pending = [item["c"] for item in self.items[1:] if item["status"] == "todo"]
-        self.current = next((item for item in pending if item not in self.deferred), None)
-        self.move_chunks = 0
-        if self.current is None:
-            self.phase = "final"
+    def _select(self, objects=None):
+        """Next item to pack: not done and not seen inside the box in the latest look (`objects`). Keeps the
+        current one while it is still pending; skipped items get another round once nothing else is left."""
+        objects = objects or {}
+        pending = [item["c"] for item in self.items[1:]
+                   if item["status"] == "todo" and objects.get(item["c"]) != "inside"]
+        ready = [item for item in pending if item not in self.deferred]
+        if not ready and pending:
+            ap.log(event="new_d4_retry_deferred", items=pending)
+            self.deferred.clear()
+            self.current = None  # start the new round from the first item again
+            ready = pending
+        choice = self.current if self.current in ready else next(iter(ready), None)
+        if choice != self.current or self.phase != "pack":
+            self.move_chunks = 0
+        self.current = choice
+        self.phase = "final" if choice is None else "pack"  # final: everything was seen inside once; confirm it
 
     # -- towel toss ------------------------------------------------------------------------------------------------
     def _arm(self, gripper, source="look"):
@@ -514,22 +552,17 @@ class NewDemo4Agent(StructAgent):
             elif jaw <= GRASP_CLOSED and self.grasp[arm] == "open" and z <= GRASP_LOW_Z:
                 self.grasp[arm] = "closed"
                 ap.log(event="new_d4_measured_grasp", arm=arm, z=round(z, 3), jaw=round(jaw, 3))
-        closed = [arm for arm in ARM_KEYS if self.grasp[arm] == "closed"]
-        if self.towel_pickup == A_BOARD_CASE_1_GRASP and len(closed) < 2:
-            return  # A-board Case 1 scores two pinched corners: wait for the second jaw
-        if closed:
-            gripper = "both" if len(closed) == 2 else closed[0]
-            if gripper != self.armed and self.armed != "both":
-                self._arm(gripper, "measured")
+        if all(self.grasp[arm] == "closed" for arm in ARM_KEYS) and self.armed != "both":
+            self._arm("both", "measured")  # the toss needs both jaws on the towel
 
     def _disarm(self):
         self.armed, self.armed_by, self.holding_towel = None, None, False
         self.grasp = dict.fromkeys(ARM_KEYS)
 
     def _toss_ready(self):
-        if self.armed is None or self.toss is not None or self.phase not in ("uncover", "pack", "park"):
+        if self.armed != "both" or self.toss is not None or self.phase not in ("uncover", "pack", "park"):
             return False
-        arms = ("left", "right") if self.armed == "both" else (self.armed,)
+        arms = ("left", "right")
         try:
             jaws = [float(self.state[ARM_KEYS[arm]][6]) for arm in arms]
             heights = [float(self.state[ARM_KEYS[arm]][2]) for arm in arms]
@@ -544,15 +577,15 @@ class NewDemo4Agent(StructAgent):
     def _start_toss(self):
         arms = ("left", "right") if self.armed == "both" else (self.armed,)
         try:
-            self.toss = TowelToss(self.state, arms, self.park_side or "right")
+            self.toss = TowelToss(self.state, arms, self.carry_side or "right")
         except (KeyError, TypeError, ValueError, IndexError) as exc:
             ap.log(event="new_d4_toss_skipped", error=str(exc))
-            self.armed = None
+            self._disarm()  # back to WALL-X; a fresh grasp is needed before another toss
             return False
         self.toss_resume = "pack" if self.phase in ("pack", "park") else "uncover"
         self.tosses += 1
         ap.log(event="new_d4_toss", held=list(arms), carrier=self.toss.carrier, rows=self.toss.total,
-               resume=self.toss_resume, count=self.tosses, side=self.park_side or "right")
+               resume=self.toss_resume, count=self.tosses, carry_side=self.carry_side or "right")
         return True
 
     def _finish_toss(self):
@@ -589,8 +622,8 @@ class NewDemo4Agent(StructAgent):
                 self.phase = ("pack" if self.current else "final") if self.planned else "plan"
                 self.move_chunks = 0
                 return False
-            if extra.get("toss_gripper"):
-                self._arm(extra["toss_gripper"])
+            if extra.get("toss_gripper") == "both":
+                self._arm("both")
                 return False
             if self.scope != "none" and len(exposed) >= (self.expected or EXPOSED_ENOUGH):
                 # Enough items are out in the open: pack them, whatever the towel looks like.
@@ -631,6 +664,16 @@ class NewDemo4Agent(StructAgent):
             if self._confirmed(item["c"], objects[item["c"]] == "inside") and item["status"] != "done":
                 item["status"] = "done"
                 ap.log(event="item_done", item=index, colour=item["c"])
+        if self._confirmed("final", all(value == "inside" for value in objects.values())):
+            # Two looks in a row with every item in the box: the task is done, hold still from here.
+            for index, item in enumerate(self.items[1:], 1):
+                if item["status"] != "done":
+                    item["status"] = "done"
+                    ap.log(event="item_done", item=index, colour=item["c"])
+            self.phase = "verified"
+            self._disarm()
+            ap.log(event="new_d4_verified", variant="new-demo4", looks=self.checks)
+            return True
         if self._confirmed("recovered", towel == "covering"):
             # Someone laid the towel back over the items: uncover again, then resume the same inventory.
             self.phase = "uncover"
@@ -639,40 +682,32 @@ class NewDemo4Agent(StructAgent):
             self.streaks["parked"] = self.streaks["recovered"] = self.final_looks = 0
             ap.log(event="new_d4_recovered", target=self.current)
             return False
-        if self.phase == "final":
-            all_inside = all(value == "inside" for value in objects.values())
-            if self._confirmed("final", all_inside):
-                self.phase = "verified"
-                ap.log(event="new_d4_verified", variant="new-demo4")
-            self.final_looks += 1
-            if self.phase != "verified" and self.final_looks >= 4:
-                missing = [item for item, state in objects.items() if state != "inside"]
-                self._note_pause("Final view cannot confirm " + (", ".join(missing) or "the items"))
-            return True
         if towel == "held":
             if self._confirmed("held_towel", True):
                 self.streaks["held_towel"] = 0
-                if extra.get("toss_gripper"):
-                    self._arm(extra["toss_gripper"])  # lift it, then the scripted toss, then back to packing
+                if extra.get("toss_gripper") == "both":
+                    self._arm("both")  # lift it, then the scripted toss, then back to packing
                     return False
                 self.phase, self.move_chunks = "park", 0
                 self.streaks["parked"] = 0
                 ap.log(event="new_d4_wrong_grasp", target=self.current)
-            return False
-        self._confirmed("held_towel", False)
+                return False
+        else:
+            self._confirmed("held_towel", False)
         if self.armed is not None and towel in ("parked", "covering"):
             self._disarm()
-        chosen = next(item for item in self.items if item["c"] == self.current)
-        if chosen["status"] == "done":
-            self._select()
-            return self.phase == "final"
-        current = objects[self.current]
-        if self.move_chunks >= PACK_CHUNKS and current not in ("held", "inside"):
+        current = objects.get(self.current)
+        if (self.phase == "pack" and self.current and self.move_chunks >= PACK_CHUNKS
+                and current not in ("held", "inside")):
             self.deferred.add(self.current)
             ap.log(event="new_d4_deferred", target=self.current, chunks=self.move_chunks, location=current)
-            self._select()
-            return self.phase == "final"
-        return current == "inside"
+        self._select(objects)  # an item seen inside once is left alone; one that falls back out is packed again
+        if self.phase == "final":
+            self.final_looks += 1
+            if self.final_looks >= 4:
+                missing = [item for item, state in objects.items() if state != "inside"]
+                self._note_pause("Final view cannot confirm " + (", ".join(missing) or "the items"))
+        return False
 
     def _note_pause(self, message):
         if message != self.pause_reason:
@@ -707,11 +742,15 @@ class NewDemo4Agent(StructAgent):
         if box in ("left", "right"):
             self.box_hint = box
             self.park_side = "right" if box == "left" else "left"
-        ap.log(event="new_d4_box_side", box=box, park_side=self.park_side)
+        self.carry_side = "left" if box == "right" else "right"
+        ap.log(event="new_d4_box_side", box=box, park_side=self.park_side, carry_side=self.carry_side)
+
+    def _lift_command(self):
+        return TOWEL_LIFT  # the scripted toss takes over once both measured arms are up
 
     def _uncover_command(self):
         if self.holding_towel:
-            return TOWEL_LIFT  # the scripted toss takes over once the measured arms are up
+            return self._lift_command()
         if self.after_toss:
             return HOLD
         return self.towel_pickup
@@ -734,10 +773,10 @@ class NewDemo4Agent(StructAgent):
         if self.phase == "plan":
             return self.interim_pack_command(), False
         if self.phase == "park":
-            return (TOWEL_LIFT if self.armed else PARK_AWAY.format(side=self.park_side) if self.park_side
+            return (self._lift_command() if self.armed else PARK_AWAY.format(side=self.park_side) if self.park_side
                     else PARK), False
         if self.phase == "pack":
-            return (TOWEL_LIFT if self.armed else self.packing_command()), False
+            return (self._lift_command() if self.armed else self.packing_command()), False
         return HOLD, True
 
     # -- background looks ----------------------------------------------------------------------------------------

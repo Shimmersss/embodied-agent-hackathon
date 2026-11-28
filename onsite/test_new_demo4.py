@@ -46,18 +46,69 @@ class NewDemo4Tests(unittest.TestCase):
         agent.instruction_for(req, False)
         return agent.instruction_for(req, False)
 
-    def test_packing_counts_confirmed_other_items_before_deferring(self):
+    def test_two_looks_with_everything_inside_finish_the_task(self):
         agent = self.agent
         agent.items = [{"c": key, "status": "todo"} for key in ("towel", "tissue pack", "red tape roll")]
         agent.targets = ["tissue pack", "red tape roll"]
         agent.phase, agent.current = "pack", "tissue pack"
         agent.move_chunks = self.policy.PACK_CHUNKS
         result = {"tissue pack": "inside", "red tape roll": "inside"}
-        self.assertTrue(agent._decide("parked", result))
+        self.assertFalse(agent._decide("parked", result))
         self.assertFalse(agent.deferred)
+        self.assertEqual(agent.phase, "final")  # both seen inside once: hold and confirm
+        self.assertEqual(agent._motion(), (self.policy.HOLD, True))
         self.assertTrue(agent._decide("parked", result))
         self.assertEqual([item["status"] for item in agent.items[1:]], ["done", "done"])
-        self.assertEqual(agent.phase, "final")
+        self.assertEqual(agent.phase, "verified")
+
+    def start_packing(self, order):
+        agent = self.agent
+        agent.items = [{"c": "towel", "status": "done"}] + [{"c": key, "status": "todo"} for key in order]
+        agent.targets = list(order)
+        agent.phase, agent.current = "pack", None
+        agent._select()
+
+    def test_run_151919_moves_on_after_one_sighting_and_ends_on_two_full_boxes(self):
+        agent = self.agent
+        order = ("red tape roll", "playing-card box", "battery", "tissue pack")
+        self.start_packing(order)
+        looks = (  # the run's real check verdicts from 124 s on, then one more look the stopped run never got
+            ("parked", {"red tape roll": "inside", "playing-card box": "table", "battery": "table", "tissue pack": "table"}, "playing-card box"),
+            ("parked", {"red tape roll": "inside", "playing-card box": "table", "battery": "table", "tissue pack": "table"}, "playing-card box"),
+            ("parked", {"red tape roll": "inside", "playing-card box": "inside", "battery": "inside", "tissue pack": "table"}, "tissue pack"),
+            ("held", dict.fromkeys(order, "inside"), None),
+            ("parked", dict.fromkeys(order, "inside"), None),
+        )
+        for index, (towel, objects, expected) in enumerate(looks):
+            agent._decide(towel, objects)
+            self.assertEqual(agent.current, expected, index)
+        self.assertEqual(agent.phase, "verified")
+        self.assertEqual(agent._motion(), (self.policy.HOLD, True))
+
+    def test_item_that_falls_back_out_is_packed_again(self):
+        agent = self.agent
+        order = ("playing-card box", "battery")
+        self.start_packing(order)
+        agent._decide("parked", {"playing-card box": "inside", "battery": "table"})
+        self.assertEqual(agent.current, "battery")
+        agent._decide("parked", {"playing-card box": "table", "battery": "inside"})
+        self.assertEqual((agent.phase, agent.current), ("pack", "playing-card box"))
+        self.assertEqual(agent.streaks["final"], 0)
+
+    def test_skipped_items_get_another_round(self):
+        agent = self.agent
+        self.start_packing(("battery", "tissue pack"))
+        for item in ("battery", "tissue pack"):
+            agent.move_chunks = self.policy.PACK_CHUNKS
+            agent._decide("parked", {"battery": "table", "tissue pack": "table"})
+        self.assertEqual((agent.phase, agent.current), ("pack", "battery"))
+        self.assertFalse(agent.deferred)
+
+    def test_slow_looks_get_a_longer_timeout(self):
+        for cap in (30, 90):  # the relay caps DeepSeek at 30 s for the other demos
+            with patch.object(self.policy.ap, "DeepSeek", return_value=SimpleNamespace(timeout=cap)):
+                self.assertEqual(self.policy.NewDemo4Agent().llm.timeout, self.policy.LOOK_TIMEOUT_S)
+        self.assertEqual(self.policy.LOOK_TIMEOUT_S, 45)
 
     def test_towel_grasp_is_reconfirmed_before_recovery(self):
         agent = self.agent
@@ -118,7 +169,7 @@ class NewDemo4Tests(unittest.TestCase):
         self.assertEqual(agent.instruction_for(req, False), self.policy.TOWEL)
         agent.move_chunks = 80
         self.assertEqual(self.step("covering", "new", command_chunks=5), self.policy.TOWEL)
-        self.assertEqual(self.step("held", "held", gripper="right"), self.policy.TOWEL_LIFT)
+        self.assertEqual(self.step("held", "held", gripper="both"), self.policy.TOWEL_LIFT)
         self.assertIsNone(agent.hold_reason)
 
     def test_pack_command_names_visual_prop_and_observed_sides(self):
@@ -134,7 +185,7 @@ class NewDemo4Tests(unittest.TestCase):
         req = {"instruction": ALL_TASK, "views": {"camera_front": "start"}}
         self.assertEqual(agent.instruction_for(req, False), policy.TOWEL)
         steps = (("covering", 8, None, policy.TOWEL), ("covering", policy.PICKUP_RETRY_CHUNKS, None, policy.TOWEL_RETRY),
-                 ("held", None, "left", policy.TOWEL_LIFT), ("unclear", None, None, policy.TOWEL_LIFT),
+                 ("held", None, "both", policy.TOWEL_LIFT), ("unclear", None, None, policy.TOWEL_LIFT),
                  ("covering", policy.PICKUP_RETRY_CHUNKS, None, policy.TOWEL))  # dropped: regrasp, other phrasing
         for index, (verdict, chunks, gripper, command) in enumerate(steps, 1):
             self.assertEqual(self.step(verdict, f"fresh frame {index}", chunks, gripper=gripper), command, (index, verdict))
@@ -174,7 +225,7 @@ class NewDemo4Tests(unittest.TestCase):
             self.assertEqual(self.agent.instruction_for({"instruction": task, "views": {"camera_front": "start"}}, False),
                              policy.MOVE_TOWEL)
         self.assertEqual(self.step("covering", "covered", command_chunks=40, task=task), policy.MOVE_TOWEL)
-        self.assertEqual(self.step("held", "pinched", gripper="right", task=task), policy.TOWEL_LIFT)
+        self.assertEqual(self.step("held", "pinched", gripper="both", task=task), policy.TOWEL_LIFT)
         self.assertEqual(self.step("parked", "released", task=task), policy.HOLD)
         self.assertEqual(self.step("parked", "confirmed", task=task), policy.HOLD)
         self.assertEqual(self.agent.phase, "verified")
@@ -208,7 +259,7 @@ class NewDemo4Tests(unittest.TestCase):
             lifted = {"instruction": case, "views": {"camera_front": "lifted"}, "state": self.UP}
             self.assertEqual(agent.instruction_for(lifted, False), policy.TOSS)  # measured height alone, no look
             self.assertEqual(ask.call_count, calls)
-        self.assertEqual(agent.toss.carrier, "left")  # box on the right: carry to the left
+        self.assertEqual(agent.toss.carrier, "left")  # box on the right: away from it, to the left
 
     def test_uncover_look_runs_beside_the_motion(self):
         import threading
@@ -223,7 +274,7 @@ class NewDemo4Tests(unittest.TestCase):
         def slow_look(views, state):
             calls.append(views["camera_front"])
             release.wait(5)
-            agent.look_extra = {"toss_gripper": "right", "exposed": []}
+            agent.look_extra = {"toss_gripper": "both", "exposed": []}
             return "held", {}
 
         agent._look = slow_look
@@ -324,7 +375,7 @@ class NewDemo4Tests(unittest.TestCase):
         self.assertAlmostEqual(right[-1, 1], 0.08 - policy.TOSS_SWEEP_M)
         self.assertEqual(left[5, 6], policy.TOSS_OPEN)
         self.assertEqual(right[5, 6], 0.0)
-        self.assertAlmostEqual(left[-1, 1], -0.05)  # the free arm only moves up
+        self.assertLess(abs(left[:, :3] - [0.15, -0.05, 0.10]).max(), 1e-9)  # the free arm stays put
         for key, rows in toss.rows.items():
             for axis, (low, high) in enumerate(policy.TOSS_BOUNDS[key]):
                 self.assertTrue(((rows[:, axis] >= low - 1e-9) & (rows[:, axis] <= high + 1e-9)).all(), (key, axis))
@@ -340,14 +391,23 @@ class NewDemo4Tests(unittest.TestCase):
         with patch.object(policy, "review_image", return_value="view"), patch.object(agent, "_ask") as ask:
             ask.return_value = {"towel": "held", "towel_gripper": "right", "objects": {}}
             agent.verdict_chunks = policy.MIN_LOOK_CHUNKS
+            req["views"] = {"camera_front": "one jaw"}
+            agent.instruction_for(req, False)
+            self.assertEqual(agent.instruction_for(req, False), policy.TOWEL)  # one jaw on the towel is not enough
+            self.assertIsNone(agent.armed)
+            ask.return_value = {"towel": "held", "towel_gripper": "both", "objects": {}}
+            agent.verdict_chunks = policy.MIN_LOOK_CHUNKS
             req["views"] = {"camera_front": "pinched"}
             agent.instruction_for(req, False)
             self.assertEqual(agent.instruction_for(req, False), policy.TOWEL_LIFT)  # not tossed while on the table
             self.assertIn("exposed", ask.call_args.args[0])
             req["state"] = {"follow1_pos": self.LOW["follow1_pos"], "follow2_pos": self.UP["follow2_pos"]}
+            req["views"] = {"camera_front": "half raised"}
+            self.assertEqual(agent.instruction_for(req, False), policy.TOWEL_LIFT)  # both arms must be up
+            req["state"] = self.UP
             req["views"] = {"camera_front": "raised"}
             self.assertEqual(agent.instruction_for(req, False), policy.TOSS)
-            self.assertEqual(agent.toss.carriers, ("right",))
+            self.assertEqual(agent.toss.carrier, "right")  # box on the left: the right hand carries it to the right
             ask.reset_mock()
             sent = []
             while agent.toss is not None:  # the relay takes one block of rows after each TOSS instruction
@@ -387,12 +447,11 @@ class NewDemo4Tests(unittest.TestCase):
         for chunk in range(1, len(self.RUN_1451)):
             req = {"instruction": ALL_TASK, "views": {"camera_front": f"frame {chunk}"}, "state": state(chunk)}
             sent.append(agent.instruction_for(req, False))
-        self.assertEqual(sent[:7], [policy.TOWEL] * 7)  # chunks 1-7: the left jaw is open, not closed yet
-        self.assertEqual(sent[7:12], [policy.TOWEL_LIFT] * 5)  # chunk 8: left closed near the table
+        self.assertEqual(sent[:11], [policy.TOWEL] * 11)  # chunk 8: left closed, but one jaw is not enough
         self.assertEqual(agent.armed, "both")  # chunk 12: right closed too
-        self.assertEqual(sent[12], policy.TOWEL_LIFT)  # chunk 13: 0.055 m, not yet lifted
+        self.assertEqual(sent[11:13], [policy.TOWEL_LIFT] * 2)  # chunk 13: 0.055 m, not yet lifted
         self.assertEqual(sent[13], policy.TOSS)  # chunk 14: both above 0.07 m
-        self.assertEqual(agent.toss.carrier, "right")
+        self.assertEqual(agent.toss.carrier, "right")  # box on the left: the right hand carries it to the right
 
     def test_jaw_closed_above_the_table_or_never_opened_is_not_a_grasp(self):
         agent = self.agent
@@ -418,11 +477,55 @@ class NewDemo4Tests(unittest.TestCase):
                 self.assertEqual(agent.items[0]["status"], "done")
                 self.assertIsNone(agent.hold_reason)
 
+    # 11-28 15:35, chunk 8: only the left jaw held the towel, the box was on the left, and the old toss sent the left
+    # arm 0.32 m to the robot's right into the right arm.
+    COLLISION_1535 = {"follow1_pos": [0.066, -0.08, 0.097, 0, 0, 0, 0.0],
+                      "follow2_pos": [0.066, 0.049, 0.082, 0, 0, 0, 0.02 / 1.526]}
+
+    def test_box_side_arm_alone_carries_out_to_its_own_side_not_across(self):
+        policy = self.policy
+        toss = policy.TowelToss(self.COLLISION_1535, ("left",), "right")
+        left, right = toss.rows["follow1_pos"], toss.rows["follow2_pos"]
+        self.assertEqual(toss.carrier, "left")
+        self.assertGreaterEqual(left[:, 1].min(), -0.08 - 1e-9)  # never toward the right arm
+        self.assertAlmostEqual(left[-1, 1], -0.08 + policy.TOSS_SWEEP_M)
+        self.assertLess(abs(right[:, :3] - [0.066, 0.049, 0.082]).max(), 1e-9)  # the free arm stays put
+
+    def test_no_toss_ever_narrows_the_gap_between_the_arms(self):
+        import itertools
+        import random
+
+        policy, rng = self.policy, random.Random(7)
+        for _ in range(200):
+            state = {key: [rng.uniform(-0.01, 0.26), rng.uniform(-0.3, 0.3), rng.uniform(0.0, 0.2), 0, 0, 0,
+                           rng.uniform(0, 0.04)] for key in ("follow1_pos", "follow2_pos")}
+            for carriers, side in itertools.product((("left",), ("right",), ("left", "right")), ("left", "right")):
+                toss = policy.TowelToss(state, carriers, side)
+                left_y = toss.rows["follow1_pos"][:, 1] - state["follow1_pos"][1]
+                right_y = toss.rows["follow2_pos"][:, 1] - state["follow2_pos"][1]
+                self.assertGreaterEqual(left_y.min(), -0.002, (state, carriers, side))
+                self.assertLessEqual(right_y.max(), 0.002, (state, carriers, side))
+
+    def test_rows_toward_the_other_arm_are_refused(self):
+        policy = self.policy
+        toss = policy.TowelToss(self.COLLISION_1535, ("left",), "right")
+        toss.rows["follow1_pos"][-1, 1] = -0.40  # what the 15:35 toss commanded
+        with self.assertRaises(ValueError):
+            toss._check_clearance({"left": self.COLLISION_1535["follow1_pos"], "right": self.COLLISION_1535["follow2_pos"]})
+        agent = self.agent
+        agent.items, agent.phase = [{"c": "towel", "status": "todo"}], "uncover"
+        agent._arm("left", "measured")
+        agent.state = self.COLLISION_1535
+        with patch.object(policy, "TowelToss", side_effect=ValueError("toss would move the left arm")):
+            self.assertFalse(agent._start_toss())
+        self.assertIsNone(agent.armed)
+        self.assertEqual(agent.grasp, {"left": None, "right": None})
+
     def test_open_jaw_disarms_the_toss(self):
         agent = self.agent
         agent.items = [{"c": "towel", "status": "todo"}]
-        agent._arm("right")
-        agent.state = {"follow1_pos": [0] * 7, "follow2_pos": [0, 0, 0.12, 0, 0, 0, 0.5]}
+        agent._arm("both")
+        agent.state = {"follow1_pos": [0, 0, 0.12, 0, 0, 0, 0], "follow2_pos": [0, 0, 0.12, 0, 0, 0, 0.5]}
         self.assertFalse(agent._toss_ready())
         self.assertIsNone(agent.armed)
         self.assertEqual(agent._uncover_command(), self.policy.TOWEL)
@@ -454,9 +557,9 @@ class NewDemo4Tests(unittest.TestCase):
         agent.targets = ["tissue pack"]
         agent.phase, agent.current = "pack", "tissue pack"
         for _ in range(2):
-            agent.look_extra = {"toss_gripper": "left", "exposed": []}
+            agent.look_extra = {"toss_gripper": "both", "exposed": []}
             self.assertFalse(agent._decide("held", {"tissue pack": "table"}))
-        self.assertEqual(agent.armed, "left")
+        self.assertEqual(agent.armed, "both")
         self.assertEqual(agent._motion(), (policy.TOWEL_LIFT, False))
         agent.state = self.UP
         self.assertTrue(agent._toss_ready() and agent._start_toss())
@@ -574,7 +677,7 @@ class NewDemo4TaskTests(unittest.TestCase):
         self.assertIsNone(self.policy.risk_label("unknown"))
         self.assertIsNone(self.policy.risk_label({"state": "clear"}))
 
-    def test_toss_goes_to_the_side_away_from_the_box(self):
+    def test_hand_away_from_the_box_carries_the_towel_out_to_its_side(self):
         agent, policy = self.agent, self.policy
         req = {"instruction": ALL_TASK, "views": {"camera_front": "start"}}
         with patch.object(agent, "_ask", return_value={"box": "right"}):
@@ -582,10 +685,15 @@ class NewDemo4TaskTests(unittest.TestCase):
         req["views"]["camera_front"] = "next"
         agent.instruction_for(req, False)
         self.assertEqual((agent.box_hint, agent.park_side), ("right", "left"))
+        self.assertEqual(agent.carry_side, "left")
         agent._arm("both")
         agent.state = {"follow1_pos": [0.1, -0.1, 0.1, 0, 0, 0, 0], "follow2_pos": [0.1, 0.1, 0.1, 0, 0, 0, 0]}
         self.assertTrue(agent._toss_ready() and agent._start_toss())
+        self.assertEqual(agent.toss.carrier, "left")  # box on the right: the left hand carries it to the left
         self.assertAlmostEqual(agent.toss.rows["follow1_pos"][-1, 1], -0.1 + policy.TOSS_SWEEP_M)
+        right = agent.toss.rows["follow2_pos"]
+        self.assertLess(abs(right[:, :3] - [0.1, 0.1, 0.1]).max(), 1e-9)  # the right hand does not move
+        self.assertEqual(right[-1, 6], policy.TOSS_OPEN)  # it only lets go
 
     def test_unknown_box_side_tosses_to_the_robot_right(self):
         agent, policy = self.agent, self.policy
