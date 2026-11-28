@@ -701,19 +701,27 @@ class NewDemo4Agent(StructAgent):
         self.grasp = dict.fromkeys(ARM_KEYS)
 
     def _toss_ready(self):
-        if self.armed not in ("both", self._carry()) or self.toss is not None or self.phase not in ("uncover", "pack", "park"):
+        """Only the carrying hand matters once the towel is held (11-28 19:15: WALL-X let go with the other hand
+        during the lift twice and the whole takeover was cancelled): the toss starts when that hand is still closed
+        and up by TOSS_TRIGGER_Z; it is cancelled only when that hand opens."""
+        carry = self._carry()
+        if self.armed not in ("both", carry) or self.toss is not None or self.phase not in ("uncover", "pack", "park"):
             return False
-        arms = ("left", "right") if self.armed == "both" else (self.armed,)
         try:
-            jaws = [float(self.state[ARM_KEYS[arm]][6]) for arm in arms]
-            heights = [float(self.state[ARM_KEYS[arm]][2]) for arm in arms]
+            jaw = float(self.state[ARM_KEYS[carry]][6])
+            height = float(self.state[ARM_KEYS[carry]][2])
+            other = "left" if carry == "right" else "right"
+            other_jaw = float(self.state[ARM_KEYS[other]][6])
         except (KeyError, TypeError, ValueError, IndexError):
             return False
-        if any(not math.isfinite(jaw) or jaw >= OPEN_GRIPPER for jaw in jaws):
-            ap.log(event="new_d4_disarmed", gripper=self.armed, jaws=jaws)
-            self._disarm()  # the jaw opened: the towel was let go
+        if not math.isfinite(jaw) or jaw >= OPEN_GRIPPER:
+            ap.log(event="new_d4_disarmed", gripper=self.armed, carry=carry, jaw=jaw)
+            self._disarm()  # the carrying hand let go of the towel
             return False
-        return all(height >= TOSS_TRIGGER_Z for height in heights)
+        if self.armed == "both" and (not math.isfinite(other_jaw) or other_jaw >= OPEN_GRIPPER):
+            ap.log(event="new_d4_armed", gripper=carry, phase=self.phase, source="other hand let go")
+            self.armed = carry  # keep going with the carrying hand alone
+        return math.isfinite(height) and height >= TOSS_TRIGGER_Z
 
     def _start_toss(self):
         arms = ("left", "right") if self.armed == "both" else (self.armed,)

@@ -523,10 +523,10 @@ class NewDemo4Tests(unittest.TestCase):
             agent.instruction_for(req, False)
             self.assertEqual(agent.instruction_for(req, False), policy.TOWEL_LIFT)  # not tossed while on the table
             self.assertIn("exposed", ask.call_args.args[0])
+            req["state"] = {"follow1_pos": self.UP["follow1_pos"], "follow2_pos": self.LOW["follow2_pos"]}
+            req["views"] = {"camera_front": "left raised"}
+            self.assertEqual(agent.instruction_for(req, False), policy.TOWEL_LIFT)  # the carrying (right) hand is low
             req["state"] = {"follow1_pos": self.LOW["follow1_pos"], "follow2_pos": self.UP["follow2_pos"]}
-            req["views"] = {"camera_front": "half raised"}
-            self.assertEqual(agent.instruction_for(req, False), policy.TOWEL_LIFT)  # both arms must be up
-            req["state"] = self.UP
             req["views"] = {"camera_front": "raised"}
             self.assertEqual(agent.instruction_for(req, False), policy.TOSS)
             self.assertEqual(agent.toss.carrier, "right")  # box on the left: the right hand carries it to the right
@@ -601,6 +601,24 @@ class NewDemo4Tests(unittest.TestCase):
                     self.assertEqual(agent.toss.carrier, hand)
                     moved = agent.toss.rows[key][:, 1] - 0.08
                     self.assertGreaterEqual(moved.min() * policy.SIDEWAYS[hand], -1e-9)  # outward only
+
+    def test_other_hand_letting_go_during_the_lift_does_not_cancel_the_takeover(self):
+        # 11-28 19:15: both jaws on the towel, then WALL-X opened the left (24.2 s) or the right (47.7 s) during the
+        # lift and the whole takeover was cancelled each time. Box on the left: the right hand carries.
+        agent, policy = self.agent, self.policy
+        agent.phase, agent.items, agent.carry_side = "uncover", [{"c": "towel", "status": "todo"}], "right"
+        agent._arm("both", "measured")
+        agent.state = {"follow1_pos": [0.1, -0.1, 0.03, 0, 0, 0, 0.3228], "follow2_pos": [0.1, 0.1, 0.03, 0, 0, 0, 0.0]}
+        self.assertFalse(agent._toss_ready())  # not up yet, but still armed
+        self.assertEqual(agent.armed, "right")
+        agent.state["follow2_pos"] = [0.1, 0.1, 0.09, 0, 0, 0, 0.0]
+        self.assertTrue(agent._toss_ready() and agent._start_toss())
+        self.assertEqual(agent.toss.carrier, "right")
+        agent.toss = None
+        agent._arm("both", "measured")
+        agent.state = {"follow1_pos": [0.1, -0.1, 0.09, 0, 0, 0, 0.0], "follow2_pos": [0.1, 0.1, 0.09, 0, 0, 0, 0.338]}
+        self.assertFalse(agent._toss_ready())  # the carrying hand let go: cancelled
+        self.assertIsNone(agent.armed)
 
     def test_case_1_still_needs_both_corners(self):
         agent, policy = self.agent, self.policy
