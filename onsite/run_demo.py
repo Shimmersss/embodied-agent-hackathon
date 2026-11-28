@@ -2,6 +2,7 @@
 """Start one onsite EX001 demo using live observations and no Case argument."""
 
 import argparse
+import json
 import os
 import re
 from pathlib import Path
@@ -10,6 +11,8 @@ import sys
 import tempfile
 import time
 
+from a_board import CASES, verbatim_instruction
+from robot_session import home_robot, manual_reset, robot_operation
 
 HERE = Path(__file__).resolve().parent
 SCENE_LOOKS = int(os.environ.get("ONSITE_SCENE_LOOKS", "3"))
@@ -41,49 +44,34 @@ watcher=$!
 trap 'kill "$watcher" 2>/dev/null || :' EXIT
 wait "$client"
 """
+# The WALL-X API guide names the embodiment after the physical robot: quanta_x1_pro/gripper-g for EX001.
+# teletwin_desktop/gripper-g (suggested on site, 2026-11-27) stays selectable with --embodiment; in its one real run
+# the arms stopped after two chunks and the jaws opened to 0.19 at most.
 EMBODIMENT = "quanta_x1_pro/gripper-g"
-INFER_PARAMS = ('{"action_horizon":32,"control_dt":0.005,"interpolate_multiplier":8,'
-                '"async_params":{"api_schema":"public_v2","embodiment":"quanta_x1_pro/gripper-g",'
-                '"normalization":"provided","control_context":"masked"}}')
-RETURN_BODY = '{"car_pose":false,"head_pose":false,"lift":false}'
+
+
+def infer_params(embodiment):
+    return ('{"action_horizon":32,"control_dt":0.005,"interpolate_multiplier":8,'
+            '"async_params":{"api_schema":"public_v2","embodiment":"' + embodiment + '",'
+            '"normalization":"provided","control_context":"masked"}}')
+
+
+DEMO_GOALS["new-demo4"] = DEMO_GOALS["demo4"]
+CARD_DEMOS = ("demo1", "demo3")
+
+
+def head_reframe_enabled(args):
+    return args.demo in CARD_DEMOS and args.embodiment == EMBODIMENT
 
 
 def client_command(args, goal):
+    body = json.dumps({"car_pose": False, "head_pose": head_reframe_enabled(args), "lift": False})
     return [
         "docker", "exec", "-i", args.container, "bash", "-c", CONTAINER_CLIENT, "_", f"{args.seconds}s",
         "--attach", "--model-address", f"ws://127.0.0.1:{args.port}", "--infer-type", "sync",
         "--image-wire-format", "base64", "--wait-timeout", "4", "--instruction", goal,
-        "--embodiment", EMBODIMENT, "--return-body", RETURN_BODY, "--infer-params", INFER_PARAMS,
+        "--embodiment", args.embodiment, "--return-body", body, "--infer-params", infer_params(args.embodiment),
     ]
-
-
-HOME_COMMAND = r"""
-source /opt/xr/bot/setup.bash >/dev/null 2>&1
-at_home() { timeout 10 ros2 service call /realtime_controller_manager/is_robot_at_home protocol/srv/RequestIsAtHome "{}" 2>&1 | grep -oE "res=(True|False)"; }
-if [ "$(at_home)" = res=True ]; then echo "already at home"; exit 0; fi
-if pgrep -f "[i]nfer_session|[s]tart_ex001" >/dev/null; then echo "an inference session is running"; exit 3; fi
-echo "requesting the official application homing"
-reply=$(timeout 60 ros2 service call /application/request/homing protocol/srv/RequestHoming "{}" 2>&1)
-echo "$reply" | grep -E "res=" || true
-echo "$reply" | grep -q "res=True, error_code=0" || { echo "homing was not accepted"; exit 4; }
-for i in $(seq 1 45); do
-    if [ "$(at_home)" = res=True ]; then echo "at home"; exit 0; fi
-    sleep 2
-done
-echo "home not reached within 90 s"; exit 5
-"""
-
-
-def home_robot(args, run_dir):
-    """Official application homing in the robot container, then wait until the controller reports home."""
-    log = run_dir / "homing.log"
-    print("正在回零……", flush=True)
-    with log.open("w") as out:
-        done = subprocess.run(["docker", "exec", args.container, "bash", "-c", HOME_COMMAND], stdout=out,
-                              stderr=subprocess.STDOUT, timeout=180)
-    if done.returncode:
-        raise RuntimeError(f"回零未完成，本轮不启动。请查看 {log}")
-    print("机器人已在零位。", flush=True)
 
 
 HOME_PITCH = 0.40          # head pitch (rad) after the official homing on EX001, 2026-11-27; the card read there
@@ -134,7 +122,9 @@ def start_sensors(args, run_dir, env):
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/frame", timeout=2) as reply:
                     reply.read()
                 env["ONSITE_SENSOR_PORT"] = str(port)
-                env.setdefault("ONSITE_ARM_HINT", "1")
+                # Naming the gripper is opt-in: in real Demo1 runs 3-6 WALL-X used the named gripper for about half of
+                # the rolls, and in run 6 the named left arm stopped mid-air while the right one went for another roll.
+                env.setdefault("ONSITE_ARM_HINT", "1" if args.arm_hint else "0")
                 print(f"头部深度、夹爪和外力记录已接入（端口 {port}）。", flush=True)
                 report_head(port)
                 return bridge
@@ -169,6 +159,10 @@ def run_demo(args, goal, run_dir, env):
         "--port", str(args.port), "--variant", "struct", "--grasp-feedback", "--guard-actions",
         "--audit-actions", "--run-dir", str(run_dir),
     ]
+    if args.demo == "new-demo4":
+        relay_command.append("--new-demo4")
+    if head_reframe_enabled(args):
+        relay_command.extend(["--head-reframe", args.container])
     relay_path = run_dir / "relay.log"
     client_path = run_dir / "client.log"
     with relay_path.open("w") as relay_log, relay_path.open() as relay_tail:
@@ -192,7 +186,7 @@ def run_demo(args, goal, run_dir, env):
                     print("已启动。按 Ctrl+C 可请求正常停止。", flush=True)
                     while True:
                         events = events[-4096:] + relay_tail.read()     # a marker may straddle two reads
-                        if '"event": "complete"' in events:
+                        if args.demo != "new-demo4" and '"event": "complete"' in events:
                             outcome = "Agent 判定完成"
                             break
                         if '"event": "scene_plan_failed"' in events:
@@ -200,6 +194,8 @@ def run_demo(args, goal, run_dir, env):
                             pitch = f"，头部俯仰 {match.group(1)} rad" if match and match.group(1) != "null" else ""
                             raise RuntimeError(f"连续 {SCENE_LOOKS} 次没有从画面得出计划（多为色卡未读出{pitch}），"
                                                f"本轮未开始任务动作。请检查摆位与头部角度后重开，详见 {relay_path}")
+                        if '"event": "scene_reframe_failed"' in events:
+                            raise RuntimeError(f"自动换取景后仍未能建立计划，或无法确认头部已到位。请查看 {relay_path}")
                         if "Harness failed:" in events or relay.poll() is not None:
                             raise RuntimeError(f"中继会话中断，请查看 {relay_path}")
                         if "Connection closed;" in events:
@@ -219,6 +215,9 @@ def run_demo(args, goal, run_dir, env):
             client_output = client_path.read_text(errors="replace")
             if client.returncode or "[infer-session] done" not in client_output:
                 raise RuntimeError(f"未确认客户端正常 STOP/CLOSE，请检查 WebUI 和 {client_path}")
+            if args.demo == "new-demo4":
+                print("评测会话已结束，官方客户端已正常停止。")
+                return
             if outcome != "Agent 判定完成":
                 raise RuntimeError(f"{outcome}，Agent 未报告完成。请查看 {relay_path}")
             print(f"{outcome}，官方客户端已正常停止。")
@@ -234,19 +233,56 @@ def run_demo(args, goal, run_dir, env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("demo", choices=DEMO_GOALS)
+    parser.add_argument("demo", nargs="?", choices=DEMO_GOALS)
+    parser.add_argument("--reset", action="store_true", help="home the robot and exit")
+    parser.add_argument("--replace-native", action="store_true", help="stop existing official attach sessions before starting")
     parser.add_argument("--dry-run", action="store_true", help="print the task without starting services")
     parser.add_argument("--seconds", type=int, default=480, help="client time limit in seconds (default: 480)")
     parser.add_argument("--port", type=int, default=8002, help="dedicated loopback relay port (default: 8002)")
     parser.add_argument("--container", default="ex001_client-robot_client-1")
     parser.add_argument("--no-home", action="store_true",
                         help="skip the official homing before the run (the robot must already be at home)")
+    parser.add_argument("--embodiment", default=EMBODIMENT,
+                        choices=("quanta_x1_pro/gripper-g", "teletwin_desktop/gripper-g"),
+                        help=f"WALL-X embodiment sent by the client (default: {EMBODIMENT})")
+    parser.add_argument("--arm-hint", action="store_true",
+                        help="name the gripper from head depth in each pickup command (off by default)")
+    parser.add_argument("--case", type=int, help="demo1 / demo5 / new-demo4: send this A-board case instruction verbatim (1-6)")
+    parser.add_argument("--instruction", help="demo1 / demo5 / new-demo4: the verbatim task text for the official client")
     parser.add_argument("--no-sensors", action="store_true",
                         help="do not start the head-depth / gripper sensor bridge (no arm hints)")
     args = parser.parse_args()
+    if bool(args.demo) == args.reset:
+        parser.error("请选择一个 Demo，或使用 --reset 单独回零")
+    if args.reset:
+        if args.replace_native:
+            parser.error("--replace-native 只能用于开跑")
+        if args.dry_run:
+            print("手动回零（空跑）")
+            return 0
+        if not sys.stdin.isatty():
+            parser.error("现场回零需要交互终端")
+        try:
+            input("确认 WebUI 已结束上一轮、工作区无人，按 Enter 回零。")
+            manual_reset(args.container, HERE / "runs")
+            return 0
+        except KeyboardInterrupt:
+            print("已退出回零操作。", file=sys.stderr)
+            return 130
+        except (EOFError, OSError, RuntimeError) as exc:
+            print(f"回零操作中断。{exc or type(exc).__name__}", file=sys.stderr)
+            return 1
     if args.seconds <= 0 or not 1 <= args.port <= 65525:
         parser.error("--seconds must be positive and --port must be between 1 and 65525")
-    goal = DEMO_GOALS[args.demo]
+    if args.demo in CASES:
+        try:
+            goal = verbatim_instruction(args.case, args.instruction, demo=args.demo)
+        except ValueError as exc:
+            parser.error(str(exc))
+    elif args.case is not None or args.instruction:
+        parser.error("--case / --instruction 目前只用于 D1、D5 和新版 D4")
+    else:
+        goal = DEMO_GOALS[args.demo]
     print(f"{args.demo.upper()}\n{goal}", flush=True)
     if args.dry_run:
         return 0
@@ -260,26 +296,35 @@ def main():
             parser.error(f"找不到可读取的 {name} 文件，请检查 {path}")
         env[name] = str(path)
     try:
-        input("确认 WebUI 已结束上一轮、本轮场景已摆好、工作区无人，按 Enter 回零并开始。"
-              if not args.no_home else "确认 WebUI 已结束上一轮、机器人已复位且本轮随机场景已摆好，按 Enter 开始。")
-        runs = HERE / "runs"
-        runs.mkdir(exist_ok=True)
-        run_dir = Path(tempfile.mkdtemp(prefix=time.strftime(f"%Y%m%d_%H%M%S_{args.demo}_"), dir=runs))
-        env.update(AGENT_VARIANT="struct", AGENT_STRUCT_DEMOS="all", AGENT_BLIND_DEMO="1", AGENT_DIR=str(run_dir),
-                   AGENT_NO_HOME="1", AGENT_WARMUP_CHUNKS="1", AGENT_DONE_FILE="")
-        # Hold both arms while a first verdict is re-checked, and bound each DeepSeek call (real Demo1 run, 2026-11-27).
-        for name, value in (("AGENT_FAST_RECHECK", "1"), ("AGENT_JAW_CHECK", "1"), ("DEEPSEEK_TIMEOUT", "30"),
-                            ("DEEPSEEK_RETRIES", "2")):
-            env.setdefault(name, value)
-        print(f"本轮日志位于 {run_dir}", flush=True)
-        if not args.no_home:
-            home_robot(args, run_dir)
-        sensors = None if args.no_sensors else start_sensors(args, run_dir, env)
-        try:
-            run_demo(args, goal, run_dir, env)
-        finally:
-            stop_sensors(sensors)
-        return 0
+        previous = "先正常结束原厂会话" if args.replace_native else "WebUI 已结束上一轮"
+        motion = "按 Enter 回零并开始" if not args.no_home else "机器人已复位后按 Enter 开始"
+        input(f"确认{previous}、本轮场景已摆好、工作区无人，{motion}。")
+        ports = (args.port,) if args.no_sensors else (args.port, args.port + 10)
+        with robot_operation(args.container, args.demo, ports, replace_native=args.replace_native):
+            runs = HERE / "runs"
+            runs.mkdir(exist_ok=True)
+            run_dir = Path(tempfile.mkdtemp(prefix=time.strftime(f"%Y%m%d_%H%M%S_{args.demo}_"), dir=runs))
+            env.update(AGENT_VARIANT="struct", AGENT_STRUCT_DEMOS="all", AGENT_BLIND_DEMO="1", AGENT_DIR=str(run_dir),
+                       AGENT_NO_HOME="1", AGENT_WARMUP_CHUNKS="1", AGENT_DONE_FILE="")
+            if args.demo in ("demo1", "demo5"):
+                # the client gets the verbatim instruction; the relay turns it into the policy's English task
+                env["AGENT_VERBATIM_DEMO"] = "d" + args.demo[-1]
+            # Hold both arms while a first verdict is re-checked, and bound each DeepSeek call (real Demo1 run, 2026-11-27).
+            # Whole placement commands on site: "pick up the X (again)" left WALL-X closing empty in runs 2, 6 and 7, while
+            # "put the X flat inside the brown box ..." picked rolls up in runs 3 and 4 (AGENT_PICK_FIRST stays off).
+            for name, value in (("AGENT_FAST_RECHECK", "1"), ("AGENT_JAW_CHECK", "1"), ("AGENT_PICKUP_REWORD", "0"),
+                                ("DEEPSEEK_TIMEOUT", "30"),
+                                ("DEEPSEEK_RETRIES", "2")):
+                env.setdefault(name, value)
+            print(f"本轮日志位于 {run_dir}", flush=True)
+            if not args.no_home:
+                home_robot(args.container, run_dir)
+            sensors = None if args.no_sensors else start_sensors(args, run_dir, env)
+            try:
+                run_demo(args, goal, run_dir, env)
+            finally:
+                stop_sensors(sensors)
+            return 0
     except KeyboardInterrupt:
         print("\n已请求停止。请在 WebUI 确认本轮已结束。", file=sys.stderr)
         return 130

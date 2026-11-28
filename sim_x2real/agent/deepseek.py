@@ -5,9 +5,12 @@ deepseek-flash accepts images (OpenAI image_url content parts); deepseek-v4-pro 
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
+import itertools
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -53,6 +56,34 @@ TIMEOUT_CAP = float(os.environ["DEEPSEEK_TIMEOUT"]) if os.environ.get("DEEPSEEK_
 RETRIES_CAP = int(os.environ["DEEPSEEK_RETRIES"]) if os.environ.get("DEEPSEEK_RETRIES") else None
 
 
+CASE_RUN_DIR = ContextVar("CASE_RUN_DIR", default=None)
+
+_LOG_LOCK = threading.Lock()
+_CALL_IDS = itertools.count(1)
+
+
+def _call_log(**entry):
+    """One line per DeepSeek request / reply / failure in $AGENT_DIR/llm_log.jsonl (the run monitor shows them live).
+    The key never appears; prompts and replies are cut to keep the file small."""
+    folder = CASE_RUN_DIR.get() or os.environ.get("AGENT_DIR")
+    if not folder:
+        return
+    entry["t"] = round(time.time(), 3)
+    try:
+        with _LOG_LOCK, open(os.path.join(folder, "llm_log.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def _prompt_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    parts = [p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"]
+    images = sum(1 for p in content if isinstance(p, dict) and p.get("type") == "image_url")
+    return "\n".join(parts) + (f"\n[{images} image(s)]" if images else "")
+
+
 class DeepSeek:
     def __init__(self, model: str = "deepseek-flash", timeout: float = 90.0):
         self.model, self.timeout = model, min(timeout, TIMEOUT_CAP) if TIMEOUT_CAP else timeout
@@ -70,6 +101,10 @@ class DeepSeek:
         last = None
         if RETRIES_CAP:
             retries = min(retries, RETRIES_CAP)
+        call = f"{os.getpid()}-{next(_CALL_IDS)}"
+        started = time.time()
+        _call_log(event="llm_request", id=call, model=self.model, system=system[:400],
+                  prompt=_prompt_text(content)[:3000])
         for attempt in range(retries):
             req = urllib.request.Request(API, data, {"Content-Type": "application/json",
                                                      "Authorization": "Bearer " + self.key})
@@ -86,13 +121,20 @@ class DeepSeek:
                     # runs out inside the reasoning the answer is empty -> ask again with a bigger budget
                     body[TOKEN_PARAM] = min(8000, body[TOKEN_PARAM] * 2)
                     data = json.dumps(body).encode()
+                    _call_log(event="llm_retry", id=call, reason="empty answer, reasoning ran out of tokens",
+                              reasoning=(choice["message"].get("reasoning_content") or "")[-2000:])
                     continue
+                _call_log(event="llm_reply", id=call, seconds=round(time.time() - started, 2), content=text[:6000],
+                          reasoning=(choice["message"].get("reasoning_content") or "")[:4000],
+                          finish=choice.get("finish_reason"), usage=reply.get("usage"))
                 return text
             except (urllib.error.URLError, TimeoutError, KeyError, json.JSONDecodeError) as exc:
                 last = exc
                 print(json.dumps({"event": "llm_attempt_failed", "attempt": attempt + 1, "error": type(exc).__name__,
                                   "s": round(time.time() - t0, 1), "t": round(time.time(), 3)}), flush=True)
+                _call_log(event="llm_retry", id=call, reason=f"{type(exc).__name__} after {time.time() - t0:.1f} s")
                 time.sleep(2 * (attempt + 1))
+        _call_log(event="llm_error", id=call, seconds=round(time.time() - started, 2), error=repr(last)[:300])
         raise RuntimeError(f"DeepSeek call failed after {retries} tries: {last!r}")
 
     def ask_json(self, system: str, content, **kw) -> dict:
