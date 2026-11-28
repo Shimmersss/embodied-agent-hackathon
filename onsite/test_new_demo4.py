@@ -76,7 +76,8 @@ class NewDemo4Tests(unittest.TestCase):
             ("parked", {"red tape roll": "inside", "playing-card box": "table", "battery": "table", "tissue pack": "table"}, "playing-card box"),
             ("parked", {"red tape roll": "inside", "playing-card box": "table", "battery": "table", "tissue pack": "table"}, "playing-card box"),
             ("parked", {"red tape roll": "inside", "playing-card box": "inside", "battery": "inside", "tissue pack": "table"}, "tissue pack"),
-            ("held", dict.fromkeys(order, "inside"), None),
+            ("held", dict.fromkeys(order, "inside"), None),  # towel still in a jaw: does not count
+            ("parked", dict.fromkeys(order, "inside"), None),
             ("parked", dict.fromkeys(order, "inside"), None),
         )
         for index, (towel, objects, expected) in enumerate(looks):
@@ -84,6 +85,82 @@ class NewDemo4Tests(unittest.TestCase):
             self.assertEqual(agent.current, expected, index)
         self.assertEqual(agent.phase, "verified")
         self.assertEqual(agent._motion(), (self.policy.HOLD, True))
+
+    # 11-28 16:02: all four items in the box, but the right jaw still held the towel up when the task was verified.
+    HELD_AT_END = {"follow1_pos": [0.156, -0.083, 0.072, 0, 0, 0, -0.01 / 1.526],
+                   "follow2_pos": [0.214, 0.128, 0.026, 0, 0, 0, 0.02 / 1.526]}
+
+    def test_towel_still_in_hand_is_put_down_before_the_task_finishes(self):
+        agent, policy = self.agent, self.policy
+        order = ("playing-card box", "battery", "red tape roll", "tissue pack")
+        self.start_packing(order)
+        agent.carry_side, agent.state = "right", self.HELD_AT_END  # box on the left
+        inside = dict.fromkeys(order, "inside")
+        agent.look_extra = {"held_by": "right", "toss_gripper": None, "exposed": []}
+        self.assertFalse(agent._decide("held", inside))
+        self.assertNotEqual(agent.phase, "verified")
+        self.assertEqual(agent.toss.carrier, "right")  # away from the box: carried out to the right, then let go
+        right, left = agent.toss.rows["follow2_pos"], agent.toss.rows["follow1_pos"]
+        self.assertAlmostEqual(right[-1, 1], 0.128 - policy.TOSS_SWEEP_M)
+        self.assertEqual(right[-1, 6], policy.TOSS_OPEN)
+        self.assertLess(abs(left[:, :3] - [0.156, -0.083, 0.072]).max(), 1e-9)
+        agent.toss.cursor = agent.toss.total
+        agent._finish_toss()
+        self.assertEqual(agent.phase, "final")
+        for _ in range(2):
+            agent._decide("parked", inside)
+        self.assertEqual(agent.phase, "verified")
+
+    def test_towel_picked_up_again_while_packing_is_put_down_at_once(self):
+        agent, policy = self.agent, self.policy
+        order = ("playing-card box", "battery")
+        self.start_packing(order)
+        agent.box, agent.carry_side, agent.state = "left", "right", self.HELD_AT_END
+        on_table = {"playing-card box": "table", "battery": "table"}
+        agent.look_extra = {"held_by": "right", "toss_gripper": None, "exposed": []}
+        self.assertFalse(agent._decide("held", on_table))  # one look is enough: no second confirmation
+        self.assertEqual(agent.toss.carrier, "right")  # away from the box: out to the right, then let go
+        self.assertAlmostEqual(agent.toss.rows["follow2_pos"][-1, 1], 0.128 - policy.TOSS_SWEEP_M)
+        agent.toss.cursor = agent.toss.total
+        agent._finish_toss()
+        self.assertEqual((agent.phase, agent.current), ("pack", "playing-card box"))
+        self.assertEqual(agent._motion(), ("Put the white playing-card box in the left brown box.", False))
+
+    def test_only_the_carrying_hand_ever_moves_a_held_towel(self):
+        policy = self.policy
+        cases = (  # (box side, jaw(s) on the towel, expected carrier or None)
+            ("left", "left", None), ("left", "right", "right"), ("left", "both", "right"),
+            (None, "left", None), (None, "right", "right"), (None, "both", "right"),
+            ("right", "right", None), ("right", "left", "left"), ("right", "both", "left"))
+        for box, held, carrier in cases:
+            with self.subTest(box=box, held=held):
+                agent = self.agent = policy.NewDemo4Agent()
+                agent._save = lambda *_args: None
+                self.start_packing(("battery",))
+                agent.carry_side = {"left": "right", "right": "left"}.get(box, "right") if box else None
+                agent.state = self.HELD_AT_END
+                agent.look_extra = {"held_by": held, "toss_gripper": None, "exposed": []}
+                agent._decide("held", {"battery": "table"})
+                if carrier is None:
+                    self.assertIsNone(agent.toss)  # the box-side hand alone: the relay leaves it to WALL-X
+                    continue
+                self.assertEqual(agent.toss.carrier, carrier)
+                start = {"left": self.HELD_AT_END["follow1_pos"], "right": self.HELD_AT_END["follow2_pos"]}
+                moved = agent.toss.rows[policy.ARM_KEYS[carrier]][:, 1] - start[carrier][1]
+                self.assertGreaterEqual(moved.min() * policy.SIDEWAYS[carrier], -1e-9)  # never toward the middle
+                other = "left" if carrier == "right" else "right"
+                rows = agent.toss.rows[policy.ARM_KEYS[other]]
+                self.assertLess(abs(rows[:, :3] - start[other][:3]).max(), 1e-9)  # the other hand stays put
+
+    def test_held_towel_with_an_open_measured_jaw_is_not_released(self):
+        agent = self.agent
+        self.start_packing(("battery",))
+        agent.carry_side = "right"
+        agent.state = {"follow1_pos": [0] * 7, "follow2_pos": [0, 0, 0.1, 0, 0, 0, 0.5]}
+        agent.look_extra = {"held_by": "right", "toss_gripper": None, "exposed": []}
+        agent._decide("held", {"battery": "inside"})
+        self.assertIsNone(agent.toss)
+        self.assertEqual(agent.phase, "final")
 
     def test_item_that_falls_back_out_is_packed_again(self):
         agent = self.agent
@@ -103,6 +180,32 @@ class NewDemo4Tests(unittest.TestCase):
             agent._decide("parked", {"battery": "table", "tissue pack": "table"})
         self.assertEqual((agent.phase, agent.current), ("pack", "battery"))
         self.assertFalse(agent.deferred)
+
+    def test_item_failing_two_rounds_is_left_and_the_rest_can_finish(self):
+        agent, policy = self.agent, self.policy
+        self.start_packing(("battery", "tissue pack"))
+        stuck = {"battery": "table", "tissue pack": "inside"}
+        for _ in range(policy.MAX_ITEM_ROUNDS):
+            self.assertEqual(agent.current, "battery")
+            agent.move_chunks = policy.PACK_CHUNKS
+            agent._decide("parked", stuck)
+        self.assertEqual(agent.given_up, {"battery"})
+        self.assertEqual((agent.phase, agent.current), ("final", None))  # no more grabbing: hold and confirm
+        self.assertEqual(agent._motion(), (policy.HOLD, True))
+        for _ in range(2):
+            agent._decide("parked", stuck)
+        self.assertEqual(agent.phase, "verified")  # the tissue pack is in; the battery is left where it is
+
+    def test_given_up_item_is_never_commanded_again(self):
+        agent, policy = self.agent, self.policy
+        self.start_packing(("battery", "tissue pack"))
+        for _ in range(policy.MAX_ITEM_ROUNDS * 2):
+            agent.move_chunks = policy.PACK_CHUNKS
+            agent._decide("parked", {"battery": "table", "tissue pack": "table"})
+        self.assertEqual(agent.given_up, {"battery", "tissue pack"})
+        self.assertEqual(agent.phase, "final")  # nothing left to try: stop grabbing and hold
+        self.assertIsNone(agent.current)
+        self.assertEqual(agent._motion(), (policy.HOLD, True))
 
     def test_slow_looks_get_a_longer_timeout(self):
         for cap in (30, 90):  # the relay caps DeepSeek at 30 s for the other demos
@@ -172,13 +275,32 @@ class NewDemo4Tests(unittest.TestCase):
         self.assertEqual(self.step("held", "held", gripper="both"), self.policy.TOWEL_LIFT)
         self.assertIsNone(agent.hold_reason)
 
-    def test_pack_command_names_visual_prop_and_observed_sides(self):
+    def test_item_wording_is_fixed(self):
+        self.assertEqual({key: self.policy.OBJECTS[key] for key in ("tissue pack", "battery", "playing-card box", "red tape roll")},
+                         {"tissue pack": "blue tissue pack", "battery": "cylindrical battery",
+                          "playing-card box": "white playing-card box", "red tape roll": "red ribbon roll"})
+        self.agent.box = "left"
+        for item, command in (("tissue pack", "Put the blue tissue pack in the left brown box."),
+                              ("battery", "Put the cylindrical battery in the left brown box."),
+                              ("playing-card box", "Put the white playing-card box in the left brown box."),
+                              ("red tape roll", "Put the red ribbon roll in the left brown box.")):
+            self.agent.current = item
+            self.assertEqual(self.agent.packing_command(), command)
+
+    def test_pack_command_ignores_looked_up_positions_and_held_flag(self):
         self.agent.current = "red tape roll"
         self.agent.box = "left"
         self.agent.locations["red tape roll"] = "right"
-        self.assertEqual(self.agent.packing_command(), "Put the red-edged ribbon spool on the right in the left brown box.")
+        self.assertEqual(self.agent.packing_command(), "Put the red ribbon roll in the left brown box.")
         self.agent.held_targets.add("red tape roll")
-        self.assertEqual(self.agent.packing_command(), "Put the held red-edged ribbon spool in the left brown box.")
+        self.assertEqual(self.agent.packing_command(), "Put the red ribbon roll in the left brown box.")
+
+    def test_interim_command_names_the_first_item_in_the_fixed_order(self):
+        agent = self.agent
+        agent.box_hint, agent.scope = "left", "all"
+        self.assertEqual(agent.interim_pack_command(), "Put the red ribbon roll in the left brown box.")
+        agent.scope, agent.wanted = "only", ("tissue pack", "battery")
+        self.assertEqual(agent.interim_pack_command(), "Put the cylindrical battery in the left brown box.")
 
     def test_uncover_lifts_a_pinched_towel_and_parked_view_starts_packing_without_holding(self):
         agent, policy = self.agent, self.policy
@@ -190,7 +312,7 @@ class NewDemo4Tests(unittest.TestCase):
         for index, (verdict, chunks, gripper, command) in enumerate(steps, 1):
             self.assertEqual(self.step(verdict, f"fresh frame {index}", chunks, gripper=gripper), command, (index, verdict))
             self.assertIsNone(agent.hold_reason)
-        self.assertEqual(self.step("parked", "parked frame"), "Put the items on the table in the brown box.")
+        self.assertEqual(self.step("parked", "parked frame"), "Put the red ribbon roll in the brown box.")
         self.assertEqual(agent.phase, "plan")
         self.assertIsNone(agent.hold_reason)
         self.assertFalse(agent.done)
@@ -332,7 +454,7 @@ class NewDemo4Tests(unittest.TestCase):
         agent = self.agent
         req = {"instruction": ALL_TASK, "views": {"camera_front": "start"}}
         agent.instruction_for(req, False)
-        agent.phase = "final"
+        agent.phase, agent.inventory_settled = "final", True
         agent._look = lambda *_: ("parked", {})
         for index in range(4):
             req["views"]["camera_front"] = f"verified frame {index}"
@@ -414,7 +536,7 @@ class NewDemo4Tests(unittest.TestCase):
                 agent.toss.next_rows(32, 31)
                 sent.append(agent.instruction_for(req, False))
             ask.assert_called_once()  # the inventory look starts right after the toss, beside the motion
-        interim = "Put the items on the table in the left brown box."
+        interim = "Put the red ribbon roll in the left brown box."
         self.assertEqual(sent, [policy.TOSS] * (len(sent) - 1) + [interim])
         self.assertEqual(agent.phase, "plan")
         self.assertEqual(agent.items[0]["status"], "done")
@@ -472,7 +594,7 @@ class NewDemo4Tests(unittest.TestCase):
                     agent.instruction_for({"instruction": ALL_TASK, "views": {"camera_front": "start"}}, False)
                 exposed = ["red tape roll", "playing-card box", "tissue pack", "AA battery"]  # 14:52:59 reply
                 self.assertEqual(self.step(verdict, "towel in box", exposed=exposed),
-                                 "Put the items on the table in the left brown box.")
+                                 "Put the red ribbon roll in the left brown box.")
                 self.assertEqual(agent.phase, "plan")
                 self.assertEqual(agent.items[0]["status"], "done")
                 self.assertIsNone(agent.hold_reason)
@@ -548,7 +670,7 @@ class NewDemo4Tests(unittest.TestCase):
         req = {"instruction": ALL_TASK, "views": {"camera_front": "start"}}
         self.agent.instruction_for(req, False)
         exposed = ["battery", "tissue pack", "playing-card box", "red tape roll", "bottle"]
-        self.assertEqual(self.step("covering", "after", exposed=exposed), "Put the items on the table in the brown box.")
+        self.assertEqual(self.step("covering", "after", exposed=exposed), "Put the red ribbon roll in the brown box.")
         self.assertEqual(self.agent.phase, "plan")
 
     def test_towel_grabbed_while_packing_is_tossed_and_packing_resumes(self):
@@ -673,7 +795,7 @@ class NewDemo4TaskTests(unittest.TestCase):
             agent.items = [{"c": "towel", "status": "done"}]
             with patch.object(agent, "_ask", return_value=json.loads(reply)):
                 self.assertTrue(agent._plan("view"), reply)
-            self.assertEqual(agent.targets, ["red tape roll", "battery", "playing-card box", "tissue pack"])
+            self.assertEqual(agent.targets, ["red tape roll", "playing-card box", "battery", "tissue pack"])
         self.assertIsNone(self.policy.risk_label("unknown"))
         self.assertIsNone(self.policy.risk_label({"state": "clear"}))
 
@@ -707,7 +829,7 @@ class NewDemo4TaskTests(unittest.TestCase):
         agent.state = {"follow1_pos": [0.1, -0.1, 0.1, 0, 0, 0, 0], "follow2_pos": [0.1, 0.1, 0.1, 0, 0, 0, 0]}
         self.assertTrue(agent._toss_ready() and agent._start_toss())
         self.assertAlmostEqual(agent.toss.rows["follow2_pos"][-1, 1], 0.1 - policy.TOSS_SWEEP_M)
-        self.assertEqual(agent.interim_pack_command(), "Put the items on the table in the brown box.")
+        self.assertEqual(agent.interim_pack_command(), "Put the red ribbon roll in the brown box.")
 
     def test_uncover_only_case_finishes_after_the_towel_is_parked(self):
         req = self.run_uncover(NEW_D4_CASES[0])
@@ -720,13 +842,13 @@ class NewDemo4TaskTests(unittest.TestCase):
     def test_only_battery_case_leaves_the_other_items(self):
         req = self.run_uncover(NEW_D4_CASES[1])
         self.assertEqual(self.agent.phase, "plan")
-        self.assertEqual(self.agent.interim_pack_command(), "Put the black cylinder with a gold cap in the left brown box.")
+        self.assertEqual(self.agent.interim_pack_command(), "Put the cylindrical battery in the left brown box.")
         plan = {"box": "left", "footprint": "clear", "targets": dict.fromkeys(
             ("red tape roll", "battery", "tissue pack", "playing-card box"), "clear")}
         self.plan_now(req, plan)
         self.assertEqual(self.agent.targets, ["battery"])
         self.assertEqual([item["c"] for item in self.agent.items], ["towel", "battery"])
-        self.assertEqual(self.agent.packing_command(), "Put the black cylinder with a gold cap in the left brown box.")
+        self.assertEqual(self.agent.packing_command(), "Put the cylindrical battery in the left brown box.")
 
     def test_towel_laid_back_is_uncovered_again_and_packing_resumes(self):
         agent = self.agent
@@ -759,6 +881,75 @@ class NewDemo4TaskTests(unittest.TestCase):
         self.plan_now(req, {"box": "left", "footprint": "clear", "targets": two})
         self.assertEqual(agent.phase, "pack")
         self.assertEqual(agent.targets, ["playing-card box", "battery"])
+
+    def test_inventory_is_capped_at_the_count_the_task_names(self):
+        agent, policy = self.agent, self.policy
+        req = self.run_uncover(ALL_TASK)
+        five = {"battery": "clear", "AA battery": "clear", "tissue pack": "clear", "playing-card box": "clear",
+                "red tape roll": "clear"}  # one cell reported under both battery names
+        self.plan_now(req, {"box": "left", "footprint": "clear", "targets": five})
+        self.assertEqual(sorted(agent.targets), ["battery", "playing-card box", "red tape roll", "tissue pack"])
+
+    def test_three_item_task_keeps_three_and_drops_the_one_beside_the_towel(self):
+        agent = self.agent
+        req = self.run_uncover("掀开毛巾放到桌面一侧，再把露出的三件物品都放进收纳盒。")
+        self.assertEqual(agent.expected, 3)
+        four = {"battery": "clear", "tissue pack": "clear", "playing-card box": "near_towel", "red tape roll": "clear"}
+        self.plan_now(req, {"box": "left", "footprint": "clear", "targets": four})
+        self.assertEqual(agent.phase, "pack")
+        self.assertEqual(sorted(agent.targets), ["battery", "red tape roll", "tissue pack"])
+
+    CUSTOM_1650 = "掀开毛巾放到桌面一侧，再把露出的物品都放进收纳盒,不要动擦手巾。"  # 11-28 16:50, no count
+
+    def test_item_hidden_in_the_plan_view_is_added_before_the_finish(self):
+        agent, policy = self.agent, self.policy
+        req = self.run_uncover(self.CUSTOM_1650)
+        self.assertIsNone(agent.expected)
+        # 16:50 plan: the left arm hid the card box, and the upright D cell was reported as an AA battery
+        three = {"red tape roll": "clear", "AA battery": "clear", "tissue pack": "clear"}
+        self.plan_now(req, {"box": "left", "footprint": "clear", "targets": three})
+        self.assertEqual(agent.targets, ["red tape roll", "battery", "tissue pack"])
+        inside = dict.fromkeys(agent.targets, "inside")
+        agent._decide("parked", inside)
+        self.assertEqual(agent.phase, "recheck")
+        self.assertEqual(agent._motion(), (policy.HOLD, True))
+        four = dict(three, **{"playing-card box": "clear"})
+        with patch.object(agent, "_ask", return_value={"box": "left", "footprint": "clear", "targets": four}):
+            req["views"]["camera_front"] = "recheck view"
+            self.assertEqual(agent.instruction_for(req, False), policy.HOLD)  # the look starts beside the hold
+            self.assertEqual(agent.instruction_for(req, False), "Put the white playing-card box in the left brown box.")
+        self.assertEqual((agent.phase, agent.current), ("pack", "playing-card box"))
+        self.assertEqual(agent.targets, ["red tape roll", "playing-card box", "battery", "tissue pack"])
+
+    def test_recheck_without_new_items_goes_on_to_the_finish(self):
+        agent, policy = self.agent, self.policy
+        req = self.run_uncover(self.CUSTOM_1650)
+        two = {"red tape roll": "clear", "tissue pack": "clear"}
+        self.plan_now(req, {"box": "left", "footprint": "clear", "targets": two})
+        agent._decide("parked", dict.fromkeys(two, "inside"))
+        with patch.object(agent, "_ask", return_value={"box": "left", "footprint": "clear", "targets": two}):
+            req["views"]["camera_front"] = "recheck view"
+            agent.instruction_for(req, False)
+            agent.instruction_for(req, False)
+        self.assertEqual(agent.phase, "final")
+        self.assertTrue(agent.inventory_settled)
+        agent._decide("parked", dict.fromkeys(two, "inside"))
+        self.assertEqual(agent.phase, "verified")
+
+    def test_aa_battery_counts_as_the_d_cell_unless_the_task_names_it(self):
+        agent = self.agent
+        req = self.run_uncover(ALL_TASK)
+        four = {"red tape roll": "clear", "AA battery": "clear", "tissue pack": "clear", "playing-card box": "clear"}
+        self.plan_now(req, {"box": "left", "footprint": "clear", "targets": four})
+        self.assertIn("battery", agent.targets)
+        self.assertNotIn("AA battery", agent.targets)
+        other = self.policy.NewDemo4Agent()
+        other._save = lambda *_args: None
+        other.background = False
+        self.agent = other
+        req = self.run_uncover("掀开毛巾后，只把5号电池放进收纳盒；其他物品不要动。")
+        self.plan_now(req, {"box": "left", "footprint": "clear", "targets": {"AA battery": "clear"}})
+        self.assertEqual(other.targets, ["AA battery"])
 
     def test_only_task_needs_the_requested_item_in_view(self):
         agent = self.agent
