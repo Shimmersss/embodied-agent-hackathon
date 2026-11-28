@@ -26,7 +26,7 @@ from websockets.sync.client import connect
 from websockets.sync.server import serve
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from deepseek import DeepSeek, image_part  # noqa: E402
+from deepseek import CASE_RUN_DIR, DeepSeek, image_part  # noqa: E402
 from card import read_card  # noqa: E402
 from grasp_feedback import GraspFeedback, supported_task  # noqa: E402
 import prompts  # noqa: E402
@@ -111,10 +111,14 @@ def home_step() -> dict:
     return {"instruction": HOME, "arm": "both", "check": "Both arms are back at the home pose and hold nothing.", "code": "M1"}
 
 
+def state_dir():
+    return CASE_RUN_DIR.get() or STATE_DIR
+
+
 def log(**kw):
     kw["t"] = round(time.time(), 3)
     line = json.dumps(kw, ensure_ascii=False)
-    with open(os.path.join(STATE_DIR, "agent_log.jsonl"), "a") as f:
+    with open(os.path.join(state_dir(), "agent_log.jsonl"), "a") as f:
         f.write(line + "\n")
     print(line, flush=True)
 
@@ -198,7 +202,7 @@ class Agent:
         return parts
 
     def _save(self, views: dict, tag: str):
-        d = os.path.join(STATE_DIR, "frames")
+        d = os.path.join(state_dir(), "frames")
         os.makedirs(d, exist_ok=True)
         import base64
         import io
@@ -232,10 +236,10 @@ class Agent:
             log(event="plan", variant=VARIANT, task=task, steps=self.steps)
             return
         card = None
-        os.makedirs(os.path.join(STATE_DIR, "frames"), exist_ok=True)
+        os.makedirs(os.path.join(state_dir(), "frames"), exist_ok=True)
         if "card" in task.lower() and views.get("camera_front"):
             try:
-                card = read_card(self.llm, views["camera_front"], os.path.join(STATE_DIR, "frames", "card_crop.jpg"))
+                card = read_card(self.llm, views["camera_front"], os.path.join(state_dir(), "frames", "card_crop.jpg"))
             except Exception as exc:
                 card = {"found": False, "error": repr(exc)}
             log(event="card", **card)
@@ -711,7 +715,7 @@ def handler(ws):
                 if head and "head_height_m" in state:
                     try:
                         depth_fields = {k: v for k, v in state.items() if k.startswith("head_") or k.endswith("_head_tip_w")}
-                        np.savez_compressed(os.path.join(STATE_DIR, f"head_depth_{n_req:04d}.npz"),
+                        np.savez_compressed(os.path.join(state_dir(), f"head_depth_{n_req:04d}.npz"),
                                             rgb_jpeg_b64=head, **depth_fields)
                     except (ValueError, OSError) as exc:
                         log(event="trace_error", request=n_req, error=repr(exc))

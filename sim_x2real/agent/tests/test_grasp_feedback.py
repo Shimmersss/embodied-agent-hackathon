@@ -73,6 +73,21 @@ class GraspFeedbackTests(unittest.TestCase):
         self.assertIn("grasp_retry", names)                              # counted as an empty closure
         self.assertTrue(out.startswith("pick up the red tape roll"))
 
+    def test_without_rewording_a_missed_pickup_keeps_the_whole_command(self):
+        gate = GraspFeedback(lambda **event: self.events.append(event["event"]), inline_pickup=True)
+        gate.reword = False
+        for attempt in range(4):                           # four empty closures in a row
+            self.assertEqual(gate.instruction_for(PLACE, request(0.4)), PLACE)
+            gate.instruction_for(PLACE, request(0.0))
+            gate.instruction_for(PLACE, request(0.0))
+            gate.instruction_for(PLACE, request(0.0))
+        self.assertGreaterEqual(gate.retries, 2)
+        self.assertEqual(gate.instruction_for(PLACE, request(0.4)), PLACE)
+        reworded = GraspFeedback(lambda **event: None, inline_pickup=True)
+        reworded.instruction_for(PLACE, request(0.4))          # sets the target (a new target resets the count)
+        reworded.retries = 2
+        self.assertEqual(reworded.instruction_for(PLACE, request(0.4)), "pick up the red tape roll again")
+
     def test_whole_roll_placement_commands_keep_grasp_and_box_constraints(self):
         commands = {
             "put the red tape roll flat inside the brown box, below the rim, and release it":

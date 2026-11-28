@@ -202,6 +202,122 @@ class OnsiteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(received[0]["instruction"], "pick up the red tape roll")
         self.assertEqual(got[0][0], rep)
 
+    async def test_verbatim_d1_instruction_reaches_the_policy_in_english(self):
+        from unittest.mock import patch
+
+        rep = reply()
+
+        def backend(received):
+            async def run(ws):
+                await ws.send(pack({"model": "mock"}))
+                async for frame in ws:
+                    received.append(unpack(frame))
+                    await ws.send(rep)
+            return run
+
+        goal = "把丝带卷放进收纳盒。"
+        with patch.object(oh, "VERBATIM_DEMO", "d1"):
+            received, got, _ = await self._relay(backend, 1, goal=goal, grasp_feedback=True)
+        # the Chinese case text becomes "Put the tape roll into the brown box.": same plan and pickup-first command
+        self.assertEqual(received[0]["instruction"], "pick up the red tape roll")
+        self.assertEqual(got[0][0], rep)
+
+    async def test_auto_demo_serves_each_webui_case_with_its_policy(self):
+        import json
+        from pathlib import Path
+        from threading import Event
+        from unittest.mock import patch
+        from deepseek import _call_log
+
+        rep = reply()
+        received = []
+
+        async def backend(ws):
+            await ws.send(pack({"model": "mock", "action_horizon": 32}))
+            async for frame in ws:
+                received.append(unpack(frame)["instruction"])
+                await ws.send(rep)
+
+        d4_look_logged = Event()
+
+        class LoggingLLM(FakeLLM):
+            timeout = 25
+
+            def ask_json(self, system, content, **kw):
+                _call_log(role="planner" if "task planner" in system else "vision")
+                return super().ask_json(system, content, **kw)
+
+            def chat(self, system, content, **kw):
+                _call_log(role="vision")
+                d4_look_logged.set()
+                return '{"box":"left"}'
+
+        goals = ("把丝带卷放进收纳盒。", "掀开毛巾放到桌面一侧，再把露出的四件物品都放进收纳盒。")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(agent_proxy, "DeepSeek", lambda *a, **k: LoggingLLM()):
+            async with serve(backend, "127.0.0.1", 0) as upstream:
+                uri = f"ws://127.0.0.1:{upstream.sockets[0].getsockname()[1]}"
+                def factory():
+                    return oh.OnsiteAgent(agent_proxy, fast_wait=0.3, grasp_feedback=True,
+                                          agent_factory=oh.auto_demo_agent(agent_proxy))
+
+                relay = oh.OnsiteHarness(uri, {}, agent_factory=factory, run_dir=Path(tmp),
+                                         audit_actions=True, auto_demo=True)
+                async with serve(relay.handle, "127.0.0.1", 0) as server:
+                    target = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+                    async with connect(target) as first, connect(target) as second:
+                        await first.recv()
+                        await second.recv()
+                        for client, goal in zip((first, second), goals):
+                            await client.send(pack(observation(goal)))
+                            await client.recv()
+                        self.assertTrue(await asyncio.to_thread(d4_look_logged.wait, 3))
+
+                cases = {}
+                for case in Path(tmp).glob("*_webui-eval_*"):
+                    events = [json.loads(line) for line in (case / "agent_log.jsonl").read_text().splitlines()]
+                    demo = next(e["demo"] for e in events if e["event"] == "auto_demo")
+                    audits = list((case / "action_audit").glob("*.jsonl"))
+                    self.assertEqual(len(audits), 1)
+                    log = [json.loads(line) for line in (case / "llm_log.jsonl").read_text().splitlines()]
+                    cases[demo] = {e["role"] for e in log}
+                self.assertIn("planner", cases["d1"])
+                self.assertEqual(cases["d4"], {"vision"})
+        self.assertEqual(received, ["pick up the red tape roll", "Pick up the large towel."])
+        with patch.dict(os.environ, {"AGENT_BLIND_DEMO": "1"}):
+            self.assertFalse(oh.OnsiteHarness("ws://x", {}, auto_demo=True).single_session)
+            self.assertTrue(oh.OnsiteHarness("ws://x", {}).single_session)
+
+    async def test_auto_demo_holds_after_completion_until_webui_disconnects(self):
+        received = []
+
+        async def backend(ws):
+            await ws.send(pack({"action_horizon": 32}))
+            async for frame in ws:
+                received.append(frame)
+
+        class CompletedAgent(oh.OnsiteAgent):
+            def step(self, observation, goal):
+                if goal == "unread scene":
+                    raise ValueError("The current view did not yield a plan")
+                return None
+
+        async with serve(backend, "127.0.0.1", 0) as upstream:
+            uri = f"ws://127.0.0.1:{upstream.sockets[0].getsockname()[1]}"
+            relay = oh.OnsiteHarness(uri, {}, agent_factory=lambda: CompletedAgent(agent_proxy), auto_demo=True)
+            async with serve(relay.handle, "127.0.0.1", 0) as server:
+                async with connect(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}") as client:
+                    await client.recv()
+                    examples = (("unread scene", "onsite_vision_hold"),
+                                ("task complete", "onsite_complete_hold"),
+                                ("task complete", "onsite_complete_hold"))
+                    for goal, source in examples:
+                        await client.send(pack(observation(goal)))
+                        held = unpack(await client.recv())
+                        self.assertEqual(held["output_source"], source)
+                        np.testing.assert_allclose(held["actions"]["left_ee"]["position"],
+                                                   np.tile([0.30, 0.27, 0.18], (32, 1)))
+        self.assertEqual(received, [])
+
     def test_synchronous_guard_holds_tail_in_api_units(self):
         agent = oh.OnsiteAgent(agent_proxy, grasp_feedback=True)
         agent.feedback.instruction_for("put the red cube on the pink plate", agent.to_agent_request(observation(g=0.9)))
@@ -277,6 +393,23 @@ class OnsiteTests(unittest.IsolatedAsyncioTestCase):
                         await asyncio.wait_for(client.recv(), 2)
                     self.assertEqual(caught.exception.rcvd.code, 1011)
             release.set()
+
+
+class EmbodimentTests(unittest.TestCase):
+    def test_teletwin_g_requests_pass_the_relay_checks(self):
+        frame = observation()
+        frame["embodiment"] = "teletwin_desktop/gripper-g"
+        oh.validate_request(frame)                                   # the organisers' check alone rejects it
+        with self.assertRaises(ValueError):
+            oh.official.validate_request(frame)
+        rows = oh.checked_actions({"embodiment": frame["embodiment"], "actions": unpack(reply())["actions"]},
+                                  frame["embodiment"], 32)
+        self.assertEqual(rows["left_ee"].shape, (32, 7))
+        a = oh.OnsiteAgent(agent_proxy)
+        a.reset("goal")
+        self.addCleanup(a.pool.shutdown, wait=False)
+        self.assertEqual(a.to_agent_request(frame)["state"]["follow1_pos"].shape, (7,))
+        self.assertEqual(a.api_grip_max, 1.526)
 
 
 class ConversionTests(unittest.TestCase):
@@ -459,6 +592,17 @@ class HoldTests(unittest.TestCase):
         self.assertEqual(a.holding, "wrong_roll")
         self.assertGreater(oh.HOLD_MAX_HELD, oh.HOLD_MAX_REQUESTS)
 
+    def test_pick_first_leaves_the_box_out_of_the_pickup_command(self):
+        from unittest.mock import patch
+
+        command = "put the light purple tape roll flat inside the brown box, below the rim, and release it"
+        for flag, expected in (("1", "pick up the light purple tape roll"), ("", command)):
+            with patch.dict(os.environ, {"AGENT_PICK_FIRST": flag}):
+                a = oh.OnsiteAgent(agent_proxy, grasp_feedback=True, guard_actions=True)
+            self.addCleanup(a.pool.shutdown, wait=False)
+            req = a.to_agent_request(observation(g=0.6))
+            self.assertEqual(a.feedback.instruction_for(command, req), expected, flag)
+
     def test_head_depth_arm_choice_holds_then_names_the_gripper(self):
         class Arms:
             pending, arm, targets = True, None, []
@@ -480,21 +624,24 @@ class HoldTests(unittest.TestCase):
         self.assertEqual(a._instruction(req), "put the red tape roll back on the table")
         self.assertIsNone(a.arms.targets[-1])
 
-    def test_a_confirmed_pickup_asks_which_roll_is_held(self):
+    def pickup(self, verdict="red"):
         from types import SimpleNamespace
         from unittest.mock import patch
 
         a = self.agent()
         a.agent.items = [{"c": "purple"}, {"c": "yellow"}, {"c": "red"}]
-        a.feedback = SimpleNamespace(carry=True, target="light purple tape roll", contact=SimpleNamespace(arm="right"))
-        req = {"views": {"camera_right": "aW1hZ2U=", "camera_front": "aW1hZ2U="}}
+        resets = []
+        a.feedback = SimpleNamespace(carry=True, target="light purple tape roll", contact=SimpleNamespace(arm="left"),
+                                     reset=lambda target=None: resets.append(target))
+        a.to_agent_request(observation(lx=0.31, g=0.09))                     # left jaw stopped on a roll
+        req = {"views": {"camera_left": "aW1hZ2U=", "camera_front": "aW1hZ2U="}}
         release = __import__("threading").Event()
         seen = {}
 
         def fake_held(llm, views, arm, words, model=None):
-            seen.update(arm=arm, words=words, views=sorted(views))
+            seen.update(arm=arm, words=words)
             release.wait(2)
-            return "red"
+            return verdict
 
         with patch.object(oh, "held_roll", fake_held):
             a._pickup_confirmed(req)
@@ -503,15 +650,36 @@ class HoldTests(unittest.TestCase):
             release.set()
             a.identity[0].result(timeout=2)
             a._update_hold()
-        self.assertEqual(seen["arm"], "right")
-        self.assertEqual(seen["words"], ["light purple", "earth-yellow", "red"])
-        self.assertEqual(a.agent.external, [("wrong_roll", "red")])
-        self.assertEqual(a.holding, "wrong_roll")          # until the agent turns it into the put-back command
-        a.agent.external.clear()
+        self.assertEqual(seen, {"arm": "left", "words": ["light purple", "earth-yellow", "red"]})
+        return a, resets
+
+    def test_a_wrong_roll_is_dropped_in_place(self):
+        a, resets = self.pickup("red")
+        self.assertEqual((a.holding, a.drop["colour"]), ("drop", "red"))
+        rows = unpack(a.guard_reply(reply(moving=True)))["actions"]
+        np.testing.assert_allclose(rows["left_ee"]["gripper"], np.full(32, oh.DROP_OPEN))      # that jaw opens
+        np.testing.assert_allclose(rows["left_ee"]["position"], np.tile([0.31, 0.27, 0.18], (32, 1)))
+        np.testing.assert_allclose(rows["right_ee"]["gripper"], np.full(32, 0.09))            # the other arm holds
+        a.to_agent_request(observation(lx=0.31, g=0.45))                     # next observation: jaw open
         a._update_hold()
+        self.assertIsNone(a.drop)
+        self.assertEqual(a.agent.external, [("dropped", "red")])             # no put-back command for WALL-X
+        self.assertEqual(resets, ["light purple tape roll"])                  # pick the named roll again
         self.assertIsNone(a.holding)
-        frames = list((oh.Path(agent_proxy.STATE_DIR) / "frames").glob("grasp_*_right.jpg"))
+        frames = list((oh.Path(agent_proxy.STATE_DIR) / "frames").glob("grasp_*_left.jpg"))
         self.assertTrue(frames and frames[-1].read_bytes() == b"image")
+
+    def test_a_jaw_that_stays_closed_falls_back_to_the_put_back_command(self):
+        a, _ = self.pickup("red")                          # the verdict request already counts as the first
+        for _ in range(oh.DROP_MAX_REQUESTS - 1):
+            a.to_agent_request(observation(lx=0.31, g=0.09))
+            a._update_hold()
+            self.assertEqual(a.holding, "drop")
+        a.to_agent_request(observation(lx=0.31, g=0.09))
+        a._update_hold()
+        self.assertIsNone(a.drop)
+        self.assertEqual(a.agent.external, [("wrong_roll", "red")])
+        self.assertEqual(a.holding, "wrong_roll")          # until the agent turns it into its correction
 
     def test_the_right_roll_or_no_verdict_changes_nothing(self):
         from types import SimpleNamespace
@@ -520,6 +688,7 @@ class HoldTests(unittest.TestCase):
         a = self.agent()
         a.agent.items = [{"c": "purple"}, {"c": "red"}]
         a.feedback = SimpleNamespace(carry=True, target="light purple tape roll", contact=SimpleNamespace(arm="left"))
+        a.drop = None
         for verdict in ("light purple", "unsure", "none", RuntimeError("timeout")):
             def fake_held(llm, views, arm, words, model=None, verdict=verdict):
                 if isinstance(verdict, Exception):

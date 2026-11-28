@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import concurrent.futures
+from contextvars import copy_context
 import io
 import math
 import time
@@ -20,6 +21,13 @@ import numpy as np
 LATERAL_M = 0.04           # |y| in base_link beyond which the side decides; nearer the middle the nearer jaw does
 RAISED_M = (0.006, 0.12)   # a roll's surface above the surrounding table (flat rolls ~13-30 mm, upright ~60 mm)
 MIN_POINTS = 6
+# A grounding box must show the roll: enough of its colour, and some white table (around the ring and in its hole).
+# Real Demo1 run 5: DeepSeek boxed the inside of the brown box as the light purple roll (purple 0.000, white 0.002);
+# run 3 boxed empty table as the black roll (black 0.000, white 0.881). Correct roll boxes in runs 3-5: target colour
+# 0.08-0.61 (black lowest), white 0.35-0.63. The cardboard alone matches earth-yellow (0.60), hence the white test.
+MIN_COLOUR = {"black": 0.04}
+MIN_COLOUR_DEFAULT = 0.12
+WHITE_RANGE = (0.10, 0.80)
 
 
 def fetch(port: int, timeout: float = 2.0) -> dict | None:
@@ -93,7 +101,25 @@ def choose_arm(point: np.ndarray, frame: dict) -> tuple[str, str]:
     return ("left" if y >= 0 else "right"), "centre, side by sign"
 
 
-def ground_box(llm, jpeg_b64: str, target: str) -> tuple[float, float, float, float] | None:
+def box_check(jpeg_b64: str, box, target: str) -> tuple[bool, dict]:
+    """Does the box show the named roll: its colour plus white table around and inside the ring?"""
+    from PIL import Image
+    from grasp_feedback import _target_pixels
+
+    with Image.open(io.BytesIO(base64.b64decode(jpeg_b64))) as image:
+        crop = image.convert("RGB").crop(tuple(int(round(v)) for v in box)).convert("HSV")
+    hsv = np.asarray(crop)
+    if hsv.size == 0:
+        return False, {"colour_share": 0.0, "white_share": 0.0}
+    h, s, v = hsv.transpose(2, 0, 1).astype(int)
+    colour = float(_target_pixels(hsv, target).mean())
+    white = float(((v >= 170) & (s <= 45)).mean())
+    name = target.removesuffix(" tape roll").removesuffix(" cube")
+    ok = colour >= MIN_COLOUR.get(name, MIN_COLOUR_DEFAULT) and WHITE_RANGE[0] <= white <= WHITE_RANGE[1]
+    return ok, {"colour_share": round(colour, 3), "white_share": round(white, 3)}
+
+
+def ground_box(llm, jpeg_b64: str, target: str, avoid=None) -> tuple[float, float, float, float] | None:
     """DeepSeek's tight box of the target on the table, in colour-image pixels."""
     from PIL import Image
     from deepseek import image_part, parse_json
@@ -104,6 +130,10 @@ def ground_box(llm, jpeg_b64: str, target: str) -> tuple[float, float, float, fl
               "inside the brown box and anything held by a gripper. Give its tight bounding box in this head camera "
               'image with coordinates normalised to [0,1000]. Return only {"visible": true, "bbox": [x_min, y_min, '
               'x_max, y_max]}, or {"visible": false, "bbox": null} if it is not clearly visible.')
+    if avoid is not None:
+        x1, y1, x2, y2 = (round(1000 * avoid[i] / (width if i % 2 == 0 else height)) for i in range(4))
+        prompt += (f" A previous answer [{x1}, {y1}, {x2}, {y2}] did not contain the {target} (it showed something "
+                   "else, such as the inside of the brown box or empty table). Look again for the roll itself.")
     answer = parse_json(llm.chat("You are a visual grounding system.",
                                  [{"type": "text", "text": prompt}, image_part(jpeg_b64)], retries=2))
     if not isinstance(answer, dict) or answer.get("visible") is not True:
@@ -141,7 +171,7 @@ class ArmSelector:
             if target and front_b64:
                 self.started = time.monotonic()
                 self.log(event="arm_select_start", target=target)
-                self.future = self.pool.submit(self._choose, target, front_b64)
+                self.future = self.pool.submit(copy_context().run, self._choose, target, front_b64)
         if self.future is not None and self.future.done():
             future, self.future = self.future, None
             try:
@@ -158,10 +188,17 @@ class ArmSelector:
             return None
         jpeg = frame.get("color_jpeg")
         image = base64.b64encode(jpeg.tobytes()).decode() if jpeg is not None and jpeg.size else front_b64
-        box = self.ground(self.llm_factory(), image, target)
+        llm = self.llm_factory()
+        box, rejected = self.ground(llm, image, target), []
+        while box is not None:
+            ok, shares = box_check(image, box, target)
+            if ok:
+                break
+            rejected.append({"box": [round(v) for v in box], **shares})
+            box = self.ground(llm, image, target, avoid=box) if len(rejected) < 2 else None
         if box is None:
-            self.log(event="arm_select", target=target, arm=None, status="not_grounded",
-                     seconds=round(time.monotonic() - t0, 1))
+            self.log(event="arm_select", target=target, arm=None, status="box_rejected" if rejected else "not_grounded",
+                     rejected=rejected, seconds=round(time.monotonic() - t0, 1))
             return None
         point, info = locate(frame, box)
         if point is None:

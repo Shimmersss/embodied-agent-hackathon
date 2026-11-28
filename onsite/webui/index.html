@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EX001 运行监控</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand-dot" id="statusDot"></div>
+        <div>
+          <div class="brand-title">EX001 · Quanta X1 Pro <span>DeepSeek-Harness + WALL-X 运行监控</span></div>
+          <div class="brand-sub" id="subtitleBar">--</div>
+        </div>
+      </div>
+      <div class="status-pills">
+        <span class="pill" id="pillStatus">状态: --</span>
+        <span class="pill" id="pillHold">保持: --</span>
+        <span class="pill" id="pillHealth">设备健康: --</span>
+        <span class="pill mono" id="pillTimer">--</span>
+      </div>
+    </header>
+
+    <div id="errorBanner" class="error-banner hidden"></div>
+
+    <section class="control-strip">
+      <div class="demo-selector-block">
+        <div class="block-label">
+          <span>运行 Demo（经 run_demo.py：回零 → 传感器桥 → 中继 → 官方客户端）</span>
+          <span class="muted" id="demoShortDesc"></span>
+        </div>
+        <div class="demo-grid" id="demoButtons"></div>
+        <div id="draftTask" class="case-editor hidden">
+          <label>下一轮 Case <select id="draftCase" class="select-sm"></select></label>
+          <label for="draftInstruction">指令草稿 <span class="muted">自动保存在此浏览器</span></label>
+          <textarea id="draftInstruction" rows="3" maxlength="500" spellcheck="false"></textarea>
+        </div>
+        <div class="run-row">
+          <label>时限 <input id="optSeconds" type="number" value="480" min="30" max="1800" class="input-xs mono" /> s</label>
+          <label class="chk"><input type="checkbox" id="optNoHome" /> 跳过回零 (--no-home)</label>
+          <label class="chk"><input type="checkbox" id="optNoSensors" /> 不接传感器桥 (--no-sensors)</label>
+          <span class="spacer"></span>
+          <button class="btn btn-primary" id="btnStart">▶ 开跑</button>
+          <button class="btn btn-ghost" id="btnReset">手动回零</button>
+          <button class="btn btn-warn" id="btnStop" title="向 run_demo.py 发送 Ctrl+C，客户端正常 STOP/CLOSE">⏹ 停止 (Ctrl+C)</button>
+          <button class="btn btn-danger hidden" id="btnForce" title="结束 run_demo.py 进程组；之后务必在 WebUI 确认机器人状态">强制结束</button>
+        </div>
+        <div class="muted">停止只结束本地程序；机器人的急停请用实体急停按钮或 WebUI。</div>
+      </div>
+
+      <div class="config-block">
+        <div class="block-label">
+          <span>查看的记录</span>
+          <label class="chk"><input type="checkbox" id="optFollow" checked /> 跟随正在运行的一轮</label>
+        </div>
+        <div class="config-row">
+          <label>Run 记录
+            <select id="runSelect" class="select-sm"></select>
+          </label>
+          <button class="btn btn-ghost btn-xs" id="btnPollRos" title="在机器人容器里执行 body_telemetry.py（只读）">📡 读取 ROS2 话题</button>
+        </div>
+        <div class="goal-preview">
+          <span class="tag">任务</span>
+          <span id="activeGoalText" class="mono"></span>
+        </div>
+        <div class="muted" id="rosStatusText"></div>
+      </div>
+
+      <div class="chassis-block">
+        <div class="block-label">
+          <span>底盘微调 (chassis_move.py)</span>
+          <span class="pill" id="chassisPhasePill">空闲</span>
+        </div>
+        <div class="chassis-params">
+          <label>前后 <input id="chassisMm" type="number" value="50" min="20" max="200" step="10" class="input-xs mono" /> mm</label>
+          <label>转向 <input id="chassisDeg" type="number" value="10" min="5" max="45" step="5" class="input-xs mono" /> °</label>
+          <label id="chassisSshWrap" class="hidden">SSH <input id="chassisSshHost" type="text" placeholder="xr@10.230.20.20" class="input-sm mono" /></label>
+        </div>
+        <div class="chassis-pad">
+          <button class="btn btn-xs btn-ghost" id="btnChassisLeft" title="原地左转">↺ 左转</button>
+          <button class="btn btn-xs btn-accent" id="btnChassisFwd" title="向前移动">▲ 前进</button>
+          <button class="btn btn-xs btn-accent" id="btnChassisBack" title="向后移动">▼ 后退</button>
+          <button class="btn btn-xs btn-ghost" id="btnChassisRight" title="原地右转">↻ 右转</button>
+          <button class="btn btn-xs btn-ghost" id="btnChassisCheck" title="只读检查避障模式、净空和里程计（不移动底盘）">🔍 预检</button>
+          <button class="btn btn-xs btn-warn hidden" id="btnChassisCancel" title="中止当前底盘移动并等待停稳">⏹ 中止</button>
+        </div>
+        <label class="chk muted"><input type="checkbox" id="chassisQuickExec" /> 已确认周围净空，点击方向直接执行</label>
+        <div class="mono chassis-status" id="chassisStatusText">仅在原厂带避障模式 (mode=1) 下允许执行</div>
+      </div>
+    </section>
+
+    <main class="main-grid">
+      <section class="panel cameras-panel">
+        <div class="panel-header">
+          <div>
+            <h2>相机</h2>
+            <span class="muted" id="stageMeta">--</span>
+          </div>
+          <div class="stage-controls">
+            <select id="camMode" class="select-sm"><option value="live">实时 ROS 画面</option><option value="record">记录帧</option></select>
+            <button class="btn btn-xs btn-ghost" id="btnPrevStage">◀</button>
+            <select id="stageSelect" class="select-sm"></select>
+            <button class="btn btn-xs btn-ghost" id="btnNextStage">▶</button>
+          </div>
+        </div>
+        <div class="camera-grid">
+          <article class="cam-card" data-cam="front">
+            <div class="cam-head"><span class="cam-title">头部相机 (front)</span><span class="cam-topic mono" id="liveBadge"></span></div>
+            <div class="cam-frame"><img id="imgFront" alt="头部相机" /><div class="cam-overlay mono" id="metaFront">1280×720</div></div>
+          </article>
+          <article class="cam-card" data-cam="left_wrist">
+            <div class="cam-head"><span class="cam-title">左腕相机</span><span class="cam-topic mono">usb_cam1</span></div>
+            <div class="cam-frame"><img id="imgLeft" alt="左腕相机" /><div class="cam-overlay mono">640×480</div></div>
+          </article>
+          <article class="cam-card" data-cam="right_wrist">
+            <div class="cam-head"><span class="cam-title">右腕相机</span><span class="cam-topic mono">usb_cam3</span></div>
+            <div class="cam-frame"><img id="imgRight" alt="右腕相机" /><div class="cam-overlay mono">640×480</div></div>
+          </article>
+          <article class="cam-card" data-cam="cam4">
+            <div class="cam-head">
+              <span class="cam-title" id="cam4Title">第四路</span>
+              <div class="cam4-tools">
+                <select id="cam4Source" class="select-xs">
+                  <option value="agent_frame">Agent 检查画面</option>
+                  <option value="head_depth">头部深度</option>
+                  <option value="chassis">底盘前视</option>
+                </select>
+                <select id="depthCmap" class="select-xs">
+                  <option value="turbo">Turbo</option>
+                  <option value="gray">灰度</option>
+                </select>
+              </div>
+            </div>
+            <div class="cam-frame"><img id="imgCam4" alt="第四路" /><div class="cam-overlay mono" id="metaCam4"></div></div>
+          </article>
+        </div>
+      </section>
+
+      <section class="panel thinking-panel">
+        <div class="panel-header">
+          <div>
+            <h2>Agent 记录</h2>
+            <span class="muted" id="thinkingSource">数据源: --</span>
+          </div>
+          <button class="btn btn-xs btn-accent" id="btnVlmDiagnose" title="用 DeepSeek 看一次当前显示的画面（不动机器人）">🧠 画面诊断</button>
+        </div>
+        <div class="dispatch-banner">
+          <div class="dispatch-row">
+            <span class="tag tag-live">当前指令</span>
+            <span class="latency-pills mono" id="latencyPills"></span>
+          </div>
+          <div class="current-instr mono" id="currentSubInstr">--</div>
+        </div>
+        <div class="ledger-box">
+          <div class="ledger-row"><span class="ledger-label">色卡</span><div class="card-bars" id="cardBars"></div></div>
+          <div class="ledger-row"><span class="ledger-label">台账</span><div class="item-chips" id="itemChips"></div></div>
+          <div class="ledger-row"><span class="ledger-label">DeepSeek</span><canvas id="llmSpark" class="spark" width="260" height="34"></canvas><span class="muted mono" id="llmText"></span></div>
+        </div>
+        <div class="filter-tabs" id="thinkingFilters">
+          <button class="tab-btn active" data-filter="all">全部</button>
+          <button class="tab-btn" data-filter="plan">规划/指令</button>
+          <button class="tab-btn" data-filter="verify">复核</button>
+          <button class="tab-btn" data-filter="grasp">抓取</button>
+          <button class="tab-btn" data-filter="arm">选臂</button>
+          <button class="tab-btn" data-filter="hold">保持</button>
+          <button class="tab-btn" data-filter="ledger">台账/纠正</button>
+          <button class="tab-btn" data-filter="error">错误</button>
+        </div>
+        <div id="vlmDiagBox" class="vlm-diag-box hidden"></div>
+        <div class="llm-head"><strong>DeepSeek 输出</strong><span class="muted mono" id="llmSummary"></span></div>
+        <div class="llm-stream" id="llmStream"></div>
+        <div class="thinking-stream" id="thinkingStream"></div>
+      </section>
+    </main>
+
+    <section class="insight-grid">
+      <section class="panel">
+        <div class="panel-header"><h2>关键事件（中继与 Agent 的决定）</h2><span class="muted" id="keyEventCount"></span></div>
+        <div class="table-wrap key-events-wrap">
+          <table class="data-table mono">
+            <thead><tr><th>时间</th><th>事件</th><th>内容</th></tr></thead>
+            <tbody id="keyEventsBody"></tbody>
+          </table>
+        </div>
+      </section>
+      <section class="panel">
+        <div class="panel-header"><h2>传感器（sensor_bridge.jsonl）</h2><span class="muted" id="sensorMeta"></span></div>
+        <div class="sensor-grid" id="sensorGrid"></div>
+        <div class="muted">夹口开口：持卷约 0.085–0.095，空合约 0。外力为姿态相关的估计，目前只记录，不参与判定。</div>
+      </section>
+    </section>
+
+    <section class="panel telemetry-panel">
+      <div class="panel-header">
+        <div class="tab-nav" id="bottomTabs">
+          <button class="tab-btn active" data-tab="logs">运行输出与日志</button>
+          <button class="tab-btn" data-tab="audit">动作块审计</button>
+          <button class="tab-btn" data-tab="topics">话题总览</button>
+          <button class="tab-btn" data-tab="joints">关节与末端</button>
+        </div>
+        <div class="quick-telemetry mono" id="quickTelemetrySummary"></div>
+      </div>
+      <div class="tab-content" id="tab-logs">
+        <div class="logs-layout">
+          <div class="log-box"><h3>日志文件</h3><div id="rawLogsContainer" class="raw-logs"></div></div>
+          <div class="log-box"><h3>本页操作</h3><div id="cmdHistoryList" class="cmd-history mono"></div></div>
+        </div>
+      </div>
+      <div class="tab-content hidden" id="tab-audit">
+        <div class="audit-latest" id="auditLatestSummary"></div>
+        <div class="table-wrap">
+          <table class="data-table mono">
+            <thead><tr><th>#</th><th>指令</th><th>Agent ms</th><th>WALL-X ms</th><th>Relay ms</th><th>中继改写</th><th>夹爪 L / R（每 4 行）</th></tr></thead>
+            <tbody id="auditTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="tab-content hidden" id="tab-topics"><div class="topics-grid" id="topicsGrid"></div></div>
+      <div class="tab-content hidden" id="tab-joints">
+        <div class="ee-cards" id="eeSummaryCards"></div>
+        <div class="table-wrap">
+          <table class="data-table mono">
+            <thead><tr><th>关节</th><th>Position</th><th>行程</th><th>Velocity</th><th>Effort</th></tr></thead>
+            <tbody id="jointsTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="confirmModal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-content confirm-content">
+      <div class="modal-head"><span class="mono" id="confirmTitle">开跑确认</span></div>
+      <ul class="confirm-list">
+        <li id="confirmPrevious">WebUI 已结束上一轮</li>
+        <li id="confirmScene">本轮道具已摆好</li>
+        <li>机器人工作区内无人，有人守着急停</li>
+      </ul>
+      <div id="confirmTask" class="confirmed-instruction hidden"></div>
+      <div class="muted" id="confirmDetail"></div>
+      <div class="confirm-actions">
+        <button class="btn btn-ghost" id="confirmCancel">取消</button>
+        <button class="btn btn-primary" id="confirmOk">都已确认，开跑</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="zoomModal" class="modal hidden">
+    <div class="modal-backdrop" id="modalBackdrop"></div>
+    <div class="modal-content">
+      <div class="modal-head">
+        <span id="modalTitle" class="mono"></span>
+        <button class="btn btn-xs btn-danger" id="modalClose">关闭 ✕</button>
+      </div>
+      <img id="modalImg" alt="放大" />
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

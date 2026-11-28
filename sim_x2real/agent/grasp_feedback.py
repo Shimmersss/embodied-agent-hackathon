@@ -160,6 +160,9 @@ class GraspFeedback:
         self.inline_pickup = inline_pickup
         self.recover_release = recover_release
         self.jaw_check = os.environ.get("AGENT_JAW_CHECK") == "1"
+        # AGENT_PICKUP_REWORD=0 (on site): keep the whole placement command on every pickup retry instead of switching
+        # to "pick up the X again" after two misses (real Demo1 runs 2, 6, 7: that wording kept closing empty).
+        self.reword = os.environ.get("AGENT_PICKUP_REWORD", "1") != "0"
         self.reported_sensors = None
         self.reset()
 
@@ -291,7 +294,7 @@ class GraspFeedback:
                          finger_gap_mm=None if gap is None else round(gap * 1000, 1), reason=reason)
                 self.contact = None
                 self.peak = {arm: self.poses[arm][6] if arm in self.poses else 0.0 for arm in ARMS}
-        if self.inline_pickup and self.retries < 2:
+        if self.inline_pickup and (self.retries < 2 or not self.reword):
             return command
         pickup = f"pick up the {target}"
         if self.tape_rim and target.endswith(" tape roll"):

@@ -31,6 +31,7 @@ import json
 import os
 import sys
 import time
+from contextvars import copy_context
 from pathlib import Path
 from uuid import uuid4
 
@@ -45,9 +46,20 @@ from websockets.asyncio.server import serve  # noqa: E402
 from websockets.exceptions import ConnectionClosed  # noqa: E402
 
 import harness as official  # noqa: E402  (organiser's demo, unchanged)
+from deepseek import CASE_RUN_DIR  # noqa: E402
 from grasp_feedback import GraspFeedback, supported_task, target_of  # noqa: E402
+from verbatim import detect_demo, task_for as verbatim_task  # noqa: E402
 
-API_GRIP_MAX = {"quanta_x1_pro": 1.526, "quanta_x1_pro/gripper-g": 1.526, "quanta_x1_pro/gripper-h": 4.6}
+# run_demo.py sets this for a Demo whose official instruction is typed verbatim (A-board update, 2026-11-28):
+# the relay turns that instruction into the English task the structured policy is tuned on, once for all users.
+VERBATIM_DEMO = os.environ.get("AGENT_VERBATIM_DEMO")
+from head_reframe import (SCENE_LOOKS, HeadReframe, ScenePlanExhausted, plan_with_reframe,  # noqa: E402
+                          without_body_actions)
+
+# teletwin_desktop/gripper-g: the organisers recommend this embodiment name for the same G gripper (2026-11-27);
+# the range is taken as the G gripper's until replies show otherwise (the action audit rejects anything above it).
+API_GRIP_MAX = {"quanta_x1_pro": 1.526, "quanta_x1_pro/gripper-g": 1.526, "quanta_x1_pro/gripper-h": 4.6,
+                "teletwin_desktop/gripper-g": 1.526}
 G_HARDWARE_OPEN_RAD = 1.89
 IDLE_POS, IDLE_GRIP = 0.002, 0.02          # m / normalised: a WALLX chunk that moves less than this is "idle"
 ACTION_FIELDS = ("position", "rotation_rpy", "gripper")
@@ -79,9 +91,12 @@ HOLD_MAX_REQUESTS = int(os.environ.get("ONSITE_HOLD_MAX_REQUESTS", "16"))
 # 2026-11-27: the red roll was carried for ~30 s after the 16-request limit). These reasons wait longer.
 HOLD_MAX_HELD = int(os.environ.get("ONSITE_HOLD_MAX_HELD", "45"))
 HELD_REASONS = ("grasp", "wrong_roll")
-# Blind demos: looks at the scene (each on a fresh observation, arms held) before an unreadable card ends the run.
-SCENE_LOOKS = int(os.environ.get("ONSITE_SCENE_LOOKS", "3"))
-
+# A roll the pickup check names wrongly is dropped where it was lifted: both arms hold, that jaw opens. Real Demo1
+# run 4: "put the red / earth-yellow tape roll back on the table" made WALL-X put the roll into the box (2 of 2) and
+# "take it out of the box" then failed (43 and 52 requests). Raw API jaw values (G gripper, range 0-1.526).
+DROP_OPEN = 0.60           # WALL-X opens to 0.43-0.58 before a pickup
+DROP_DONE = 0.25           # measured opening that counts as released (a held roll stops the jaw at 0.08-0.10)
+DROP_MAX_REQUESTS = 4      # still closed after this many: fall back to the agent's put-back correction
 
 def head_pitch() -> float | None:
     """Head pitch from the sensor bridge (ONSITE_SENSOR_PORT), for the operator when the scene cannot be read."""
@@ -120,24 +135,32 @@ def held_roll(llm, views: dict, arm: str, words: list[str], model: str = "deepse
 class OnsiteAgent:
     """Adapter: public_v2 observation -> agent_proxy.Agent, without blocking the robot on DeepSeek."""
 
-    def __init__(self, agent_module, fast_wait: float = 0.1, grasp_feedback: bool = False, guard_actions: bool = False):
+    def __init__(self, agent_module, fast_wait: float = 0.1, grasp_feedback: bool = False, guard_actions: bool = False,
+                 head_reframe: bool = False, agent_factory=None):
+        self.head_reframe = head_reframe
+        self.agent_factory = agent_factory
         self.ap = agent_module
         self.fast_wait = fast_wait
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        self.feedback = (GraspFeedback(agent_module.log, inline_pickup=guard_actions, recover_release=guard_actions)
-                         if grasp_feedback else None)
+        # AGENT_PICK_FIRST (on in run_demo): the pickup phase says only "pick up the X". Real Demo1 run 5: with the
+        # whole "put the light purple roll into the brown box" command the left gripper went for the box and closed
+        # empty three times next to it.
+        pick_first = os.environ.get("AGENT_PICK_FIRST") == "1"
+        self.feedback = (GraspFeedback(agent_module.log, inline_pickup=guard_actions and not pick_first,
+                                       recover_release=guard_actions) if grasp_feedback else None)
         self.reason = ""
         self.reset(None)
 
     def reset(self, goal):
         from agent_struct import team_design_task
 
-        self.agent = self.ap.make_agent(goal) if goal is not None else None
+        self.agent = (self.agent_factory or self.ap.make_agent)(goal) if goal is not None else None
         self.design_plan = bool(goal) and self.ap.VARIANT != "direct" and team_design_task(goal)
         self.goal = goal
         self.home = None
         self.motion_started = None
         self.api_grip_max = API_GRIP_MAX["quanta_x1_pro/gripper-g"]
+        self.embodiment = None
         self.current = goal               # until the first plan: the task text itself (works well with WALLX)
         self.future = None
         self.idle = False
@@ -158,6 +181,7 @@ class OnsiteAgent:
         self.hold_expired = False
         self.hold_for = None              # the reason the current hold count belongs to
         self.identity = None              # running pickup check: (future, arm, target word)
+        self.drop = None                  # wrong roll being released in place: {"arm", "colour", "requests"}
         self.identity_pool = None
         self.carried = False              # the grasp feedback's carry state on the previous request
         self.arms = None                  # ONSITE_SENSOR_PORT + ONSITE_ARM_HINT: head-depth choice of the gripper
@@ -196,7 +220,7 @@ class OnsiteAgent:
         frame = None
         if arm and self.agent is not None:
             image = (req.get("views") or {}).get(f"camera_{arm}")
-            frames = Path(self.ap.STATE_DIR) / "frames"
+            frames = Path(self.ap.state_dir()) / "frames"
             try:
                 frames.mkdir(parents=True, exist_ok=True)
                 frame = frames / f"grasp_{time.strftime('%H%M%S')}_{arm}.jpg"
@@ -219,7 +243,7 @@ class OnsiteAgent:
         def look():
             return held_roll(None, views, arm, list(words), model)
 
-        self.identity = (self.identity_pool.submit(look), arm, target, words, time.monotonic())
+        self.identity = (self.identity_pool.submit(copy_context().run, look), arm, target, words, time.monotonic())
         self.ap.log(event="pickup_check_start", arm=arm, target=target)
 
     def _pickup_result(self):
@@ -236,19 +260,44 @@ class OnsiteAgent:
         self.ap.log(event="pickup_check", arm=arm, target=target, held=held,
                     seconds=round(time.monotonic() - started, 1))
         if held not in ("none", "unsure", target) and held in words:
-            self.agent.external.append(("wrong_roll", words[held]))
+            self.drop = {"arm": arm, "colour": words[held], "requests": 0}
+            self.ap.log(event="pickup_drop_start", arm=arm, held=held, target=target)
+
+    def _drop_progress(self):
+        """Release a wrongly picked roll in place; fall back to the agent's correction if the jaw stays closed."""
+        drop = self.drop
+        if drop is None or not self.measured:
+            return
+        opening = self.measured[f"{drop['arm']}_ee"][2]
+        if opening >= DROP_DONE:
+            self.drop = None
+            self.agent.external.append(("dropped", drop["colour"]))
+            if self.feedback is not None:
+                self.feedback.reset(self.feedback.target)     # pick the named roll again
+            self.carried = False
+            self.ap.log(event="pickup_drop_done", arm=drop["arm"], colour=drop["colour"], requests=drop["requests"],
+                        jaw=round(opening, 4))
+        elif drop["requests"] >= DROP_MAX_REQUESTS:
+            self.drop = None
+            self.agent.external.append(("wrong_roll", drop["colour"]))
+            self.ap.log(event="pickup_drop_failed", arm=drop["arm"], colour=drop["colour"], jaw=round(opening, 4))
+        else:
+            drop["requests"] += 1
 
     def _update_hold(self):
         agent = self.agent
         reason = None
         self._pickup_result()
+        self._drop_progress()
         if getattr(agent, "fast_recheck", False) and not getattr(agent, "done", False):
             reason = agent.hold_reason
+        if self.drop is not None:
+            reason = "drop"                       # before anything else: the wrong roll must not travel
         if reason is None and self.awaiting_scene_plan and self.scene_failures:
             reason = "scene_plan"
         if reason is None and self.identity is not None:
             reason = "grasp"
-        if reason is None and getattr(agent, "external", None):
+        if reason is None and any(kind == "wrong_roll" for kind, _ in list(getattr(agent, "external", None) or [])):
             reason = "wrong_roll"                 # a pickup verdict the agent has not turned into a command yet
         if reason is None and self.arms is not None and self.arms.pending:
             reason = "arm_select"
@@ -277,7 +326,7 @@ class OnsiteAgent:
         if not isinstance(reply, dict) or "error" in reply or not self.measured:
             return reply_frame
         actions = reply.get("actions") or {}
-        embodiment = reply.get("embodiment", "quanta_x1_pro/gripper-g")
+        embodiment = reply.get("embodiment", self.embodiment or "quanta_x1_pro/gripper-g")
         for arm in ("left_ee", "right_ee"):
             action = actions.get(arm)
             if not isinstance(action, dict) or arm not in self.measured:
@@ -286,6 +335,8 @@ class OnsiteAgent:
             if rows < 1:
                 return reply_frame
             p, r, g = self.measured[arm]
+            if self.drop is not None and arm == f"{self.drop['arm']}_ee":
+                g = DROP_OPEN                     # open this jaw where it is: the wrong roll falls back on the table
             # The measured G jaw reads slightly below 0 when closed (-0.010 on 2026-11-27) and up to the 1.89 rad
             # hardware stop when open; commands must stay inside the API range.
             g = float(np.clip(g, 0.0, self.api_grip_max))
@@ -301,7 +352,8 @@ class OnsiteAgent:
     # -- format conversion ------------------------------------------------------------------------------------
     def to_agent_request(self, observation: dict) -> dict:
         obs = observation["observation"]
-        self.api_grip_max = API_GRIP_MAX[observation["embodiment"]]
+        self.embodiment = observation["embodiment"]
+        self.api_grip_max = API_GRIP_MAX[self.embodiment]
         state = {}
         extra = obs.get("extra_state")
         self.measured = {}
@@ -330,6 +382,10 @@ class OnsiteAgent:
                 "state": state}
 
     # -- decision -----------------------------------------------------------------------------------------------
+    @property
+    def policy_holds(self) -> bool:
+        return bool(getattr(self.agent, "holds_for_review", False))
+
     def _run(self, req: dict, idle: bool) -> str:
         return self.agent.instruction_for(req, idle)
 
@@ -339,6 +395,7 @@ class OnsiteAgent:
             self.reset(goal)
         if self.complete:
             return None
+        self.policy_waiting = False
         req = self.to_agent_request(observation)
         if self.motion_started is None and any(
                 np.linalg.norm(req["state"][key][:3]) >= 0.005 or np.max(np.abs(req["state"][key][3:6])) >= 0.02
@@ -349,14 +406,18 @@ class OnsiteAgent:
         if self.future is None:
             self.calls += 1
             self.sent_before = getattr(self.agent, "sent", None)
-            self.future = self.pool.submit(self._run, req, self.idle)
+            self.future = self.pool.submit(copy_context().run, self._run, req, self.idle)
         else:
             self.skipped += 1
         waiting_for_plan = self.awaiting_scene_plan or self.awaiting_design_plan or self.awaiting_pick_plan
         try:
             plan_wait = 90 if self.awaiting_scene_plan else 45 if self.awaiting_design_plan else 20 if self.awaiting_pick_plan else self.fast_wait
-            out = self.future.result(timeout=plan_wait)
+            out = self.future.result(timeout=32 if self.policy_holds else plan_wait)
         except concurrent.futures.TimeoutError:
+            if self.policy_holds:
+                self.policy_waiting = True
+                self.ap.log(event="new_d4_waiting", reason="visual check still running")
+                return "conformance check"
             if self.awaiting_scene_plan:
                 raise TimeoutError("The observation-based demo decision timed out")
             if waiting_for_plan:
@@ -367,6 +428,9 @@ class OnsiteAgent:
 
             self.future = None
             self.ap.log(event="onsite_agent_error", error=repr(exc))
+            if self.policy_holds:
+                self.policy_waiting = True
+                return "conformance check"
             if waiting_for_plan or isinstance(exc, ScenePlanError):    # blind D4 re-plan after uncovering
                 raise
             return self._instruction(req)
@@ -384,14 +448,15 @@ class OnsiteAgent:
             self.current = out
         if self.awaiting_scene_plan and (not getattr(self.agent, "items", None) or self.current == self.goal):
             self.scene_failures += 1
-            pitch = head_pitch()
-            if self.scene_failures >= SCENE_LOOKS:
-                self.ap.log(event="scene_plan_failed", looks=self.scene_failures, head_pitch=pitch)
-                raise ValueError(f"The current scene did not yield a demo plan after {self.scene_failures} looks")
-            # Look again on the next observation with both arms held (an unread card used to end the run at once).
-            self.ap.log(event="scene_plan_retry", look=self.scene_failures, head_pitch=pitch)
+            pitch = None if self.head_reframe else head_pitch()
             if hasattr(self.agent, "warmup"):
                 self.agent.warmup = 1
+            if self.scene_failures >= SCENE_LOOKS:
+                if self.head_reframe:
+                    raise ScenePlanExhausted("The current view did not yield a scene plan")
+                self.ap.log(event="scene_plan_failed", looks=self.scene_failures, head_pitch=pitch)
+                raise ValueError(f"The current scene did not yield a demo plan after {self.scene_failures} looks")
+            self.ap.log(event="scene_plan_retry", look=self.scene_failures, head_pitch=pitch)
             return self._instruction(req)
         self.awaiting_scene_plan = False
         if self.awaiting_design_plan and (not self.agent.items or self.current == self.goal):
@@ -475,6 +540,32 @@ class OnsiteAgent:
         return official.pack(reply)
 
 
+def validate_request(request: dict):
+    """The organisers' request checks. Their harness predates teletwin_desktop/gripper-g, which the WALL-X API guide
+    lists for the same G gripper range [0, 1.526]; check such a request as its quanta_x1_pro G equivalent."""
+    if isinstance(request, dict) and request.get("embodiment") == "teletwin_desktop/gripper-g":
+        request = {**request, "embodiment": "quanta_x1_pro/gripper-g"}
+    official.validate_request(request)
+
+
+def scripted_toss(agent, embodiment: str, horizon: int, valid_rows: int):
+    """Rows of the new D4 towel toss in the public_v2 frame, or None when no toss is running."""
+    policy = getattr(agent, "agent", None)
+    toss = getattr(policy, "toss", None)
+    if (toss is None or toss.finished or getattr(agent, "policy_waiting", False) or not agent.home
+            or getattr(policy, "sent", None) != "scripted towel toss"):
+        return None
+    rows = toss.next_rows(horizon, valid_rows)
+    actions = {}
+    for arm, key in (("left_ee", "follow1_pos"), ("right_ee", "follow2_pos")):
+        hp, hr = agent.home[arm]
+        block = rows[key]
+        actions[arm] = {"position": block[:, :3] + hp,
+                        "rotation_rpy": (block[:, 3:6] + hr + np.pi) % (2 * np.pi) - np.pi,
+                        "gripper": np.clip(block[:, 6], 0.0, 1.0) * API_GRIP_MAX[embodiment]}
+    return {"embodiment": embodiment, "actions": actions, "valid_rows": valid_rows, "output_source": "new_demo4_toss"}
+
+
 def checked_actions(reply: dict, embodiment: str, horizon: int | None) -> dict[str, np.ndarray]:
     """Validate the two synchronized public_v2 arm trajectories before forwarding them."""
     if not isinstance(reply, dict) or "error" in reply:
@@ -539,7 +630,7 @@ def calib_dump(run_dir: Path, session: str, index: int, observation: dict, respo
         meta["extra_state"] = obs.get("extra_state")
         embodiment = observation.get("embodiment")
         meta["api_gripper_max"] = API_GRIP_MAX.get(embodiment)
-        if embodiment in ("quanta_x1_pro", "quanta_x1_pro/gripper-g"):
+        if embodiment in ("quanta_x1_pro", "quanta_x1_pro/gripper-g", "teletwin_desktop/gripper-g"):
             meta["physical_gripper_open_max_rad"] = G_HARDWARE_OPEN_RAD
         meta["other_observation_keys"] = sorted(k for k in obs if k not in ("images", "state"))
         if response_frame is not None:
@@ -558,13 +649,15 @@ class OnsiteHarness(official.Harness):
     """The organiser's relay loop with an optional synchronous grasp guard."""
 
     def __init__(self, upstream_url, headers=None, agent_factory=None, timeout=60, run_dir: Path | None = None,
-                 guard_actions=False, audit_actions=False):
+                 guard_actions=False, audit_actions=False, head_container=None, auto_demo=False):
         super().__init__(upstream_url, headers, agent=None, agent_every=1, timeout=timeout)
         self.agent_factory = agent_factory
         self.run_dir = run_dir
         self.guard_actions = guard_actions
         self.audit_actions = audit_actions
-        self.single_session = os.environ.get("AGENT_BLIND_DEMO") == "1"
+        self.head_container = head_container
+        self.auto_demo = auto_demo
+        self.single_session = os.environ.get("AGENT_BLIND_DEMO") == "1" and not auto_demo
         self.session_claimed = False
 
     async def handle(self, downstream):
@@ -574,13 +667,28 @@ class OnsiteHarness(official.Harness):
                 return
             self.session_claimed = True
         agent = self.agent_factory() if self.agent_factory else None    # fresh state per WebUI session
+        run_dir = self.run_dir
         index = 0
         session = f"{time.strftime('%H%M%S')}_{uuid4().hex[:8]}"
+        if self.auto_demo and agent is not None and run_dir is not None:
+            run_dir = run_dir / f"{time.strftime('%Y%m%d_%H%M%S')}_webui-eval_{session.split('_')[1]}"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            CASE_RUN_DIR.set(str(run_dir))  # each WebSocket task and its workers keep this case’s log path
+            print(json.dumps({"session": session, "event": "session_dir", "run_dir": str(run_dir)}), flush=True)
         audit = None
         raw_obs = None
+        framing = None
+        framing_goal = None
+        logged_verbatim = None
+
+        def log_framing(**entry):
+            if audit is not None:
+                audit_write(audit, index=index, **entry)
+            print(json.dumps({"session": session, "index": index, **entry}), flush=True)
+
         try:
-            if self.audit_actions and self.run_dir is not None:
-                audit_dir = self.run_dir / "action_audit"
+            if self.audit_actions and run_dir is not None:
+                audit_dir = run_dir / "action_audit"
                 audit_dir.mkdir(parents=True, exist_ok=True)
                 audit = audit_dir / f"{session}.jsonl"
             async with connect(self.upstream_url, additional_headers=self.headers, proxy=None, ping_interval=None,
@@ -599,22 +707,95 @@ class OnsiteHarness(official.Harness):
                     raw_obs = None
                     started = time.monotonic()
                     observation = official.unpack(frame)
-                    official.validate_request(observation)
+                    validate_request(observation)
                     if self.guard_actions and (observation.get("use_rtc") or observation.get("prev_action_chunk")):
                         print("Action guard requires synchronous inference in WebUI.", flush=True)
                         await downstream.close(code=1008, reason="Action guard requires synchronous inference")
                         return
                     raw_obs = observation if index < CALIB_N else None
                     goal = official.instruction_text(observation.get("instruction"))
+                    demo = detect_demo(goal) if self.auto_demo else VERBATIM_DEMO
+                    if demo:
+                        verbatim, goal = goal, verbatim_task(demo, goal)
+                        if verbatim != logged_verbatim:
+                            logged_verbatim = verbatim
+                            print(json.dumps({"session": session, "event": "verbatim_task", "demo": demo,
+                                              "verbatim": verbatim, "task": goal}, ensure_ascii=False), flush=True)
                     instruction = goal
                     if agent is not None:
-                        instruction = await asyncio.to_thread(agent.step, observation, goal)
+                        vision_error = None
+                        if self.head_container:
+                            if framing is None:
+                                framing = HeadReframe(self.head_container, meta, b64, log_framing)
+                                framing_goal = goal
+                            if goal != framing_goal:
+                                raise ValueError("A changed task requires a fresh framing session")
+                            instruction, local = await plan_with_reframe(agent, observation, goal, framing)
+                            if local is not None:
+                                checked_actions(local, observation["embodiment"], horizon)
+                                response = official.pack(local)
+                                await asyncio.wait_for(downstream.send(response), self.timeout)
+                                if "head_pose" in local["actions"]:
+                                    log_framing(event="scene_head_chunk", valid_rows=local["valid_rows"],
+                                                  head_pose=local["actions"]["head_pose"].tolist())
+                                if raw_obs is not None and run_dir is not None:
+                                    calib_dump(run_dir, session, index, raw_obs, response)
+                                index += 1
+                                continue
+                        else:
+                            try:
+                                instruction = await asyncio.to_thread(agent.step, observation, goal)
+                            except (TimeoutError, ValueError) as exc:
+                                if not self.auto_demo:
+                                    raise
+                                vision_error = str(exc)
+                                instruction = None
+                        toss = agent.policy_holds and scripted_toss(agent, observation["embodiment"], horizon,
+                                                                    meta.get("valid_rows", horizon))
+                        if toss:
+                            checked_actions(toss, observation["embodiment"], horizon)
+                            await asyncio.wait_for(downstream.send(official.pack(toss)), self.timeout)
+                            if audit is not None:
+                                audit_write(audit, index=index, event="new_d4_toss",
+                                            state=observation["observation"]["state"],
+                                            actions=checked_actions(toss, observation["embodiment"], horizon))
+                            index += 1
+                            continue
+                        d4_hold = agent.policy_holds and (agent.policy_waiting or agent.agent.hold_reason)
+                        if d4_hold or (self.auto_demo and instruction is None):
+                            state = observation["observation"]["state"]
+                            embodiment = observation["embodiment"]
+                            actions = {}
+                            for arm in ("left_ee", "right_ee"):
+                                measured = state[arm]
+                                actions[arm] = {
+                                    "position": np.tile(measured["position"], (horizon, 1)),
+                                    "rotation_rpy": np.tile(measured["rotation_rpy"], (horizon, 1)),
+                                    "gripper": np.full(horizon, np.clip(float(measured["gripper"]), 0, API_GRIP_MAX[embodiment])),
+                                }
+                            if d4_hold:
+                                source, reason = "new_demo4_hold", agent.agent.hold_reason or "new_d4_review"
+                            elif vision_error is not None:
+                                source, reason = "onsite_vision_hold", vision_error
+                            else:
+                                source, reason = "onsite_complete_hold", "complete"
+                            local = {"embodiment": embodiment, "actions": actions,
+                                     "valid_rows": meta.get("valid_rows", horizon), "output_source": source}
+                            checked_actions(local, observation["embodiment"], horizon)
+                            await asyncio.wait_for(downstream.send(official.pack(local)), self.timeout)
+                            if audit is not None:
+                                audit_write(audit, index=index, event="new_d4_hold" if d4_hold else source,
+                                            reason=reason)
+                            index += 1
+                            continue
                         if instruction is None:
                             print(json.dumps({"event": "complete", "index": index}), flush=True)
                             print("Agent judged the task complete. End the session in WebUI.", flush=True)
                             await downstream.close(code=1000, reason="Task complete; end the session in WebUI")
                             return
                         observation = {**observation, "instruction": instruction}
+                        if framing is not None:
+                            observation["return_body"] = {"car_pose": False, "head_pose": False, "lift": False}
                         frame = official.pack(observation)
                     sent_at = time.monotonic()
                     await asyncio.wait_for(upstream.send(frame), self.timeout)
@@ -625,6 +806,11 @@ class OnsiteHarness(official.Harness):
                         embodiment = observation["embodiment"]
                         raw_actions = checked_actions(original, embodiment, horizon)
                     original_response = response
+                    if framing is not None:
+                        model_reply = official.unpack(response)
+                        arm_reply = without_body_actions(model_reply)
+                        if arm_reply is not model_reply:
+                            response = official.pack(arm_reply)
                     if self.guard_actions and agent is not None:
                         response = agent.guard_reply(response)
                     adjusted = response != original_response
@@ -639,8 +825,8 @@ class OnsiteHarness(official.Harness):
                                     agent_ms=round((sent_at - started) * 1000, 1),
                                     wallx_ms=round((received_at - sent_at) * 1000, 1),
                                     relay_ms=round((time.monotonic() - received_at) * 1000, 1))
-                    if raw_obs is not None and self.run_dir is not None:
-                        calib_dump(self.run_dir, session, index, raw_obs, response)
+                    if raw_obs is not None and run_dir is not None:
+                        calib_dump(run_dir, session, index, raw_obs, response)
                     if agent is not None:
                         agent.observe_reply(response)
                     motion_s = (time.monotonic() - agent.motion_started
@@ -654,12 +840,24 @@ class OnsiteHarness(official.Harness):
         except Exception as error:
             if audit is not None:
                 if raw_obs is not None:
-                    calib_dump(self.run_dir, session, index, raw_obs)
+                    calib_dump(run_dir, session, index, raw_obs)
                 audit_write(audit, event="failure", index=index, error_type=type(error).__name__,
                             reason=str(error)[:200] if isinstance(error, ValueError) else None)
             print(f"Harness failed: {type(error).__name__}. Stop the session in WebUI.", flush=True)
             await downstream.close(code=1011, reason="Harness failure; stop in WebUI")
 
+
+def auto_demo_agent(agent_module):
+    """WebUI evaluation: each case's (translated) instruction picks the policy -- new D4 for D4, else structured."""
+    def make(goal):
+        demo = detect_demo(goal)
+        agent_module.log(event="auto_demo", demo=demo, task=goal)
+        if demo == "d4":
+            from new_demo4 import NewDemo4Agent
+
+            return NewDemo4Agent()
+        return agent_module.make_agent(goal)
+    return make
 
 async def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -669,6 +867,10 @@ async def main():
     parser.add_argument("--variant", default="task", choices=["struct", "super", "vla", "task", "hybrid", "local", "base", "direct"])
     parser.add_argument("--grasp-feedback", action="store_true", help="verify named tape/cube pickups with wrist and arm feedback before placement")
     parser.add_argument("--guard-actions", action="store_true", help="hold action rows after a grasp transition in synchronous inference")
+    parser.add_argument("--new-demo4", action="store_true", help="use the experimental towel and packing policy")
+    parser.add_argument("--auto-demo", action="store_true",
+                        help="WebUI evaluation: pick the Demo from each verbatim case instruction (new D4 for D4)")
+    parser.add_argument("--head-reframe", metavar="CONTAINER", help="retry blind scene planning with head pitch adjustments")
     parser.add_argument("--audit-actions", action="store_true", help="check public_v2 action shapes and ranges and record model and forwarded rows")
     parser.add_argument("--fast-wait", type=float, default=0.1, help="s to wait for the agent before relaying (decisions without an LLM call take ms; the robot must not idle while DeepSeek thinks)")
     parser.add_argument("--run-dir", default=str(HERE / "runs" / time.strftime("%Y%m%d_%H%M%S")))
@@ -677,6 +879,13 @@ async def main():
         parser.error("--grasp-feedback requires --variant struct with the agent enabled")
     if args.guard_actions and not args.grasp_feedback:
         parser.error("--guard-actions requires --grasp-feedback")
+    if args.head_reframe and not (args.guard_actions and args.audit_actions and os.environ.get("AGENT_BLIND_DEMO") == "1"):
+        parser.error("--head-reframe requires a blind demo with action guard and audit enabled")
+    if args.new_demo4 and not (args.guard_actions and args.audit_actions and os.environ.get("AGENT_BLIND_DEMO") == "1"):
+        parser.error("--new-demo4 requires a blind demo with action guard and audit enabled")
+    if args.auto_demo and (args.new_demo4 or args.head_reframe or not (args.guard_actions and args.audit_actions
+                                                                     and os.environ.get("AGENT_BLIND_DEMO") == "1")):
+        parser.error("--auto-demo needs action guard, audit and AGENT_BLIND_DEMO=1, without --new-demo4 / --head-reframe")
     headers_file = os.environ.get("WALLX_HEADERS_FILE")
     headers = json.loads(Path(headers_file).read_text()) if headers_file else {}
     if not isinstance(headers, dict):
@@ -687,10 +896,22 @@ async def main():
         import agent_proxy
         if args.grasp_feedback and agent_proxy.VARIANT != "struct":
             parser.error("Set AGENT_VARIANT=struct or unset it before enabling grasp feedback")
+        agent_factory = None
+        if args.new_demo4:
+            from new_demo4 import NewDemo4Agent
+
+            def agent_factory(_goal):
+                return NewDemo4Agent()
+
+        elif args.auto_demo:
+            agent_factory = auto_demo_agent(agent_proxy)
+
         factory = lambda: OnsiteAgent(agent_proxy, fast_wait=args.fast_wait, grasp_feedback=args.grasp_feedback,  # noqa: E731
-                                      guard_actions=args.guard_actions)
+                                      guard_actions=args.guard_actions, head_reframe=bool(args.head_reframe),
+                                      agent_factory=agent_factory)
     relay = OnsiteHarness(official.WALLX_URL, headers, agent_factory=factory, run_dir=Path(args.run_dir),
-                         guard_actions=args.guard_actions, audit_actions=args.audit_actions)
+                         guard_actions=args.guard_actions, audit_actions=args.audit_actions,
+                         head_container=args.head_reframe, auto_demo=args.auto_demo)
     async with serve(relay.handle, args.host, args.port, ping_interval=None, compression=None,
                      max_size=official.MAX_FRAME_BYTES):
         print(f"Onsite harness listening at ws://{args.host}:{args.port} "
