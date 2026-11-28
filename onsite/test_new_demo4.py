@@ -124,7 +124,7 @@ class NewDemo4Tests(unittest.TestCase):
         agent.toss.cursor = agent.toss.total
         agent._finish_toss()
         self.assertEqual((agent.phase, agent.current), ("pack", "playing-card box"))
-        self.assertEqual(agent._motion(), ("Put the white playing-card box in the left brown box.", False))
+        self.assertEqual(agent._motion(), ("Put the white box in the left brown box.", False))
 
     def test_only_the_carrying_hand_ever_moves_a_held_towel(self):
         policy = self.policy
@@ -278,11 +278,11 @@ class NewDemo4Tests(unittest.TestCase):
     def test_item_wording_is_fixed(self):
         self.assertEqual({key: self.policy.OBJECTS[key] for key in ("tissue pack", "battery", "playing-card box", "red tape roll")},
                          {"tissue pack": "blue tissue pack", "battery": "cylindrical battery",
-                          "playing-card box": "white playing-card box", "red tape roll": "red ribbon roll"})
+                          "playing-card box": "white box", "red tape roll": "red ribbon roll"})
         self.agent.box = "left"
         for item, command in (("tissue pack", "Put the blue tissue pack in the left brown box."),
                               ("battery", "Put the cylindrical battery in the left brown box."),
-                              ("playing-card box", "Put the white playing-card box in the left brown box."),
+                              ("playing-card box", "Put the white box in the left brown box."),
                               ("red tape roll", "Put the red ribbon roll in the left brown box.")):
             self.agent.current = item
             self.assertEqual(self.agent.packing_command(), command)
@@ -511,11 +511,11 @@ class NewDemo4Tests(unittest.TestCase):
         with patch.object(agent, "_box_side", return_value="left"):
             self.assertEqual(agent.instruction_for(req, False), policy.TOWEL)
         with patch.object(policy, "review_image", return_value="view"), patch.object(agent, "_ask") as ask:
-            ask.return_value = {"towel": "held", "towel_gripper": "right", "objects": {}}
+            ask.return_value = {"towel": "held", "towel_gripper": "left", "objects": {}}
             agent.verdict_chunks = policy.MIN_LOOK_CHUNKS
             req["views"] = {"camera_front": "one jaw"}
             agent.instruction_for(req, False)
-            self.assertEqual(agent.instruction_for(req, False), policy.TOWEL)  # one jaw on the towel is not enough
+            self.assertEqual(agent.instruction_for(req, False), policy.TOWEL)  # the box-side hand alone: not enough
             self.assertIsNone(agent.armed)
             ask.return_value = {"towel": "held", "towel_gripper": "both", "objects": {}}
             agent.verdict_chunks = policy.MIN_LOOK_CHUNKS
@@ -574,6 +574,47 @@ class NewDemo4Tests(unittest.TestCase):
         self.assertEqual(sent[11:13], [policy.TOWEL_LIFT] * 2)  # chunk 13: 0.055 m, not yet lifted
         self.assertEqual(sent[13], policy.TOSS)  # chunk 14: both above 0.07 m
         self.assertEqual(agent.toss.carrier, "right")  # box on the left: the right hand carries it to the right
+
+    def test_carrying_hand_alone_lifts_and_tosses_but_the_box_side_hand_does_not(self):
+        policy = self.policy
+        low_open = [0.12, 0.08, 0.01, 0, 0, 0, 0.3]
+        low_closed = [0.12, 0.08, 0.01, 0, 0, 0, 0.0]
+        up_closed = [0.12, 0.08, 0.10, 0, 0, 0, 0.0]
+        idle = [0.05, 0.0, 0.12, 0, 0, 0, 0.0]
+        for box, hand, expected in (("left", "right", "right"), (None, "right", "right"), ("right", "left", "left"),
+                                    ("left", "left", None), ("right", "right", None)):
+            with self.subTest(box=box, hand=hand):
+                agent = self.agent = policy.NewDemo4Agent()
+                agent._save = lambda *_args: None
+                agent.background = False
+                agent.phase, agent.items = "uncover", [{"c": "towel", "status": "todo"}]
+                agent.carry_side = {"left": "right", "right": "left"}.get(box) if box else None
+                key, other = policy.ARM_KEYS[hand], policy.ARM_KEYS["left" if hand == "right" else "right"]
+                for pose in (low_open, low_closed):
+                    agent.state = {key: pose, other: idle}
+                    agent._track_grasp()
+                self.assertEqual(agent.armed, expected)
+                agent.state = {key: up_closed, other: idle}
+                ready = agent._toss_ready() and agent._start_toss()
+                self.assertEqual(bool(ready), expected is not None)
+                if expected:
+                    self.assertEqual(agent.toss.carrier, hand)
+                    moved = agent.toss.rows[key][:, 1] - 0.08
+                    self.assertGreaterEqual(moved.min() * policy.SIDEWAYS[hand], -1e-9)  # outward only
+
+    def test_case_1_still_needs_both_corners(self):
+        agent, policy = self.agent, self.policy
+        agent.phase, agent.towel_pickup = "uncover", policy.A_BOARD_CASE_1_GRASP
+        for pose in ([0.1, 0.1, 0.01, 0, 0, 0, 0.3], [0.1, 0.1, 0.01, 0, 0, 0, 0.0]):
+            agent.state = {"follow2_pos": pose, "follow1_pos": [0.05, 0, 0.12, 0, 0, 0, 0.0]}
+            agent._track_grasp()
+        self.assertIsNone(agent.armed)
+
+    def test_looks_get_a_larger_token_budget(self):
+        self.assertEqual(self.policy.LOOK_MAX_TOKENS, 12000)
+        agent = self.agent
+        agent.llm = SimpleNamespace(chat=lambda prompt, parts, max_tokens, retries: '{"max": %d}' % max_tokens)
+        self.assertEqual(agent._ask("p", []), {"max": 12000})
 
     def test_jaw_closed_above_the_table_or_never_opened_is_not_a_grasp(self):
         agent = self.agent
@@ -908,7 +949,8 @@ class NewDemo4TaskTests(unittest.TestCase):
         # 16:50 plan: the left arm hid the card box, and the upright D cell was reported as an AA battery
         three = {"red tape roll": "clear", "AA battery": "clear", "tissue pack": "clear"}
         self.plan_now(req, {"box": "left", "footprint": "clear", "targets": three})
-        self.assertEqual(agent.targets, ["red tape roll", "battery", "tissue pack"])
+        self.assertEqual(agent.targets, ["red tape roll", "battery"])  # no count + 不要动擦手巾: the tissue stays
+        self.assertEqual(agent.watch, ("tissue pack",))
         inside = dict.fromkeys(agent.targets, "inside")
         agent._decide("parked", inside)
         self.assertEqual(agent.phase, "recheck")
@@ -917,9 +959,9 @@ class NewDemo4TaskTests(unittest.TestCase):
         with patch.object(agent, "_ask", return_value={"box": "left", "footprint": "clear", "targets": four}):
             req["views"]["camera_front"] = "recheck view"
             self.assertEqual(agent.instruction_for(req, False), policy.HOLD)  # the look starts beside the hold
-            self.assertEqual(agent.instruction_for(req, False), "Put the white playing-card box in the left brown box.")
+            self.assertEqual(agent.instruction_for(req, False), "Put the white box in the left brown box.")
         self.assertEqual((agent.phase, agent.current), ("pack", "playing-card box"))
-        self.assertEqual(agent.targets, ["red tape roll", "playing-card box", "battery", "tissue pack"])
+        self.assertEqual(agent.targets, ["red tape roll", "playing-card box", "battery"])
 
     def test_recheck_without_new_items_goes_on_to_the_finish(self):
         agent, policy = self.agent, self.policy
@@ -950,6 +992,78 @@ class NewDemo4TaskTests(unittest.TestCase):
         req = self.run_uncover("掀开毛巾后，只把5号电池放进收纳盒；其他物品不要动。")
         self.plan_now(req, {"box": "left", "footprint": "clear", "targets": {"AA battery": "clear"}})
         self.assertEqual(other.targets, ["AA battery"])
+
+    def test_items_the_task_says_not_to_move_are_left_out(self):
+        policy = self.policy
+        self.assertEqual(policy.excluded_items("掀开毛巾放到桌面一侧，再把露出的物品都放进收纳盒,不要动擦手巾。"), ())
+        self.assertEqual(policy.excluded_items(NEW_D4_CASES[5]), ())  # A-board Case 6: the hand towel is not a prop
+        self.assertEqual(policy.excluded_items(NEW_D4_CASES[1]), ())  # "其他物品不要动" names no prop
+        self.assertEqual(policy.excluded_items("掀开毛巾，把物品放进收纳盒，纸巾和电池别动。"),
+                         ("battery", "AA battery", "tissue pack"))
+        agent = self.agent
+        req = self.run_uncover("掀开毛巾，把露出的物品放进收纳盒，不要动纸巾。")
+        self.assertEqual(agent.excluded, ("tissue pack",))
+        four = dict.fromkeys(("red tape roll", "playing-card box", "battery", "tissue pack"), "clear")
+        self.plan_now(req, {"box": "left", "footprint": "clear", "targets": four})
+        self.assertEqual(agent.targets, ["red tape roll", "playing-card box", "battery"])
+        agent.current = None
+        agent.scope, agent.excluded = "all", ("red tape roll",)
+        self.assertEqual(agent.interim_pack_command(), "Put the white box in the left brown box.")
+
+    def test_only_battery_task_watches_the_other_items_and_puts_them_back(self):
+        agent, policy = self.agent, self.policy
+        req = self.run_uncover(NEW_D4_CASES[1])  # 只把电池放进收纳盒；其他物品不要动
+        four = dict.fromkeys(("red tape roll", "playing-card box", "AA battery", "tissue pack"), "clear")
+        self.plan_now(req, {"box": "left", "footprint": "clear", "targets": four})
+        self.assertEqual(agent.targets, ["battery"])  # the upright D cell reported as AA still counts as the battery
+        self.assertEqual(agent.watch, ("red tape roll", "playing-card box", "tissue pack"))
+        self.assertEqual(agent._motion(), ("Put the cylindrical battery in the left brown box.", False))
+        del agent._look  # back to the real look (run_uncover stubbed it)
+        reply = {"towel": "parked", "towel_gripper": "none",
+                 "objects": {"battery": "table", "tissue pack": "held", "red tape roll": "table", "playing-card box": "table"}}
+        with patch.object(policy, "review_image", return_value="view"), patch.object(agent, "_ask", return_value=reply) as ask:
+            agent.verdict_chunks = policy.MIN_LOOK_CHUNKS
+            req["views"]["camera_front"] = "tissue picked up"
+            agent.instruction_for(req, False)
+            self.assertEqual(agent.instruction_for(req, False), "Put the blue tissue pack back on the table.")
+            self.assertIn("tissue pack", ask.call_args.args[1][0]["text"])  # the look also checks the watched items
+        reply["objects"]["tissue pack"] = "table"
+        agent.look_extra = {"held_by": None, "toss_gripper": None, "exposed": [],
+                            "watch": {"tissue pack": "table", "red tape roll": "table", "playing-card box": "table"}}
+        agent._decide("parked", {"battery": "table"})
+        self.assertIsNone(agent.put_back)
+        self.assertEqual(agent._motion(), ("Put the cylindrical battery in the left brown box.", False))
+
+    def test_task_is_not_finished_while_a_watched_item_is_in_a_jaw(self):
+        agent = self.agent
+        agent.items = [{"c": "towel", "status": "done"}, {"c": "battery", "status": "todo"}]
+        agent.targets, agent.phase, agent.current = ["battery"], "pack", "battery"
+        agent.watch = ("tissue pack",)
+        for _ in range(2):
+            agent.look_extra = {"held_by": None, "toss_gripper": None, "exposed": [], "watch": {"tissue pack": "held"}}
+            agent._decide("parked", {"battery": "inside"})
+        self.assertNotEqual(agent.phase, "verified")
+        self.assertEqual(agent._motion(), ("Put the blue tissue pack back on the table.", False))
+        for _ in range(2):
+            agent.look_extra = {"held_by": None, "toss_gripper": None, "exposed": [], "watch": {"tissue pack": "table"}}
+            agent._decide("parked", {"battery": "inside"})
+        self.assertEqual(agent.phase, "verified")
+
+    def test_hand_towel_wording_leaves_the_tissue_unless_the_count_needs_it(self):
+        policy = self.policy
+        self.assertTrue(policy.leaves_hand_towel(NEW_D4_CASES[5]))
+        self.assertFalse(policy.leaves_hand_towel(NEW_D4_CASES[2]))
+        four = dict.fromkeys(("red tape roll", "playing-card box", "battery", "tissue pack"), "clear")
+        req = self.run_uncover(NEW_D4_CASES[5])  # 四件 + 擦手巾不要动: four items need the tissue pack
+        self.plan_now(req, {"box": "left", "footprint": "clear", "targets": four})
+        self.assertIn("tissue pack", self.agent.targets)
+        other = self.agent = policy.NewDemo4Agent()
+        other._save = lambda *_args: None
+        other.background = False
+        req = self.run_uncover("掀开毛巾放到桌面一侧，再把露出的物品都放进收纳盒,不要动擦手巾。")  # no count
+        self.plan_now(req, {"box": "left", "footprint": "clear", "targets": four})
+        self.assertEqual(other.targets, ["red tape roll", "playing-card box", "battery"])
+        self.assertEqual(other.watch, ("tissue pack",))
 
     def test_only_task_needs_the_requested_item_in_view(self):
         agent = self.agent
