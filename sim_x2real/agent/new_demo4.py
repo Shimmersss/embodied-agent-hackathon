@@ -26,13 +26,17 @@ PARK_AWAY = ("Move the held towel toward your {side} arm, and release it fully o
 BOX_PROMPT = """Find the open brown storage box in this head camera image of a table. Return only JSON.
 Use {"box": "left"} or {"box": "right"} for the side of the image the box is on, or {"box": "absent"}."""
 HOLD = "conformance check"
+# Fixed wording for WALL-X commands and the DeepSeek prop guide (operator, 11-28 16:4x).
 OBJECTS = {
-    "red tape roll": "red-edged ribbon spool",
-    "playing-card box": "thin cream playing-card box",
-    "tissue pack": "blue pocket tissue pack",
-    "battery": "black cylinder with a gold cap",
+    "red tape roll": "red ribbon roll",
+    "playing-card box": "white playing-card box",
+    "tissue pack": "blue tissue pack",
+    "battery": "cylindrical battery",
     "AA battery": "slender AA battery",
 }
+# Fixed packing order and wording (operator, 11-28 16:5x): one sentence per item, no positions or "held" taken
+# from DeepSeek's looks, since a wrong look then turned into a wrong command.
+PACK_ORDER = ("red tape roll", "playing-card box", "battery", "AA battery", "tissue pack")
 SIDES = {"left", "center", "right"}
 # Verbatim (Chinese) case instructions name the props; the most specific word is matched first.
 ITEM_WORDS = (("1号电池", ("battery",)), ("一号电池", ("battery",)), ("5号电池", ("AA battery",)),
@@ -131,6 +135,8 @@ TOWEL_LIFT = "Lift the large towel straight up."
 EXPOSED_ENOUGH = 4  # items visible in one look when the task gives no count: stop fussing with the towel
 LOOK_TIMEOUT_S = 45
 MAX_TOSS_ROUNDS = 5  # tosses before the plan accepts whatever is visible (empty tosses cost about 6.5 s each)
+MAX_INVENTORY_RECHECKS = 2  # before the finish: compare with the start view again for items the plan missed
+MAX_ITEM_ROUNDS = 2  # packing rounds per item before it is left where it is (no endless grabbing on the table)
 TOSS_TRIGGER_Z = 0.07  # every holding arm measured this high above its starting pose: the towel is off the table
 # Measured grasp while uncovering (normalized jaw, metres above the starting pose): a jaw that opened near the table and
 # then closed there is holding the towel. Run 14:51: left closed at chunk 8, right at 12, both above 0.07 m at 14, while
@@ -333,6 +339,11 @@ class NewDemo4Agent(StructAgent):
         self.before = None
         self.targets = []
         self.deferred = set()
+        self.rounds = {}  # item -> packing rounds that ran out of chunks
+        self.given_up = set()  # items no longer grabbed or required for the finish
+        self.inventory_rechecks = 0
+        self.inventory_settled = False
+        self.aa_named = False  # the task names a 5-hao / AA battery; otherwise an "AA battery" sighting is the D cell
         self.current = None
         self.box = None
         self.locations = {}
@@ -376,12 +387,21 @@ class NewDemo4Agent(StructAgent):
     def _plan(self, front):
         return self._apply_plan(self._plan_ask(front), front)
 
+    def _battery_names(self, targets):
+        """The A-board battery is a D cell; standing upright it was reported as an AA battery (11-28 16:50)."""
+        if isinstance(targets, dict) and "AA battery" in targets and not self.aa_named:
+            value = targets.pop("AA battery")
+            targets.setdefault("battery", value)
+            ap.log(event="new_d4_battery_name", reported="AA battery", used="battery")
+        return targets
+
     def _apply_plan(self, data, front):
         targets = data.get("targets")
         locations = data.get("locations")
         if isinstance(targets, dict):
             targets, locations = split_states(targets, locations)
             targets = {key: risk_label(value) for key, value in targets.items()}
+            targets = self._battery_names(targets)
         box = data.get("box")
         footprint = data.get("footprint")
         enough = self.expected or EXPOSED_ENOUGH
@@ -406,14 +426,15 @@ class NewDemo4Agent(StructAgent):
             targets = {key: value for key, value in targets.items() if key in self.wanted}
             if untouched:
                 ap.log(event="new_d4_leave_in_place", items=untouched, wanted=list(self.wanted))
+        if self.scope == "all" and self.expected and len(targets) > self.expected:
+            targets = self._cap(targets)
         if box == "absent" and targets:
             raise ValueError("Exposed targets were reported without a visible open box")
         self.empty_plans = self.empty_plans + 1 if not targets else 0
         if not targets and self.empty_plans < 2:
             ap.log(event="new_d4_inventory_recheck", reason="empty inventory needs another exposed view")
             return False
-        self.targets = sorted(targets, key=lambda item: (item == "tissue pack", targets[item] == "near_towel",
-                                                        tuple(OBJECTS).index(item)))
+        self.targets = sorted(targets, key=PACK_ORDER.index)
         self.items.extend({"c": item, "status": "todo"} for item in self.targets)
         self.planned = True
         self.box = box
@@ -422,6 +443,52 @@ class NewDemo4Agent(StructAgent):
         ap.log(event="plan", demo="d4", variant="new-demo4", items=self.targets, box_side=box,
                locations=self.locations, risks=targets)
         return True
+
+    def _cap(self, targets):
+        """Keep no more items than the task names: a second battery name for the same cell goes first, then items
+        only reported beside the towel, then the later props in the guide."""
+        keep = dict(targets)
+        if "battery" in keep and "AA battery" in keep:
+            keep.pop("AA battery")
+        ranked = sorted(keep, key=lambda item: (keep[item] != "clear", tuple(OBJECTS).index(item)))
+        keep = {item: keep[item] for item in ranked[:self.expected]}
+        ap.log(event="new_d4_plan_capped", expected=self.expected, kept=sorted(keep),
+               dropped=sorted(set(targets) - set(keep)))
+        return keep
+
+    def _inventory_open(self):
+        """Look for missed items before the finish: when the task gives no count, or fewer were planned."""
+        if (self.scope != "all" or self.inventory_settled or self.inventory_rechecks >= MAX_INVENTORY_RECHECKS
+                or self.before is None):
+            return False
+        return self.expected is None or len(self.targets) < self.expected
+
+    def _merge_inventory(self, data):
+        """Add items a later before/after comparison finds (11-28 16:50: an arm hid the card box in the plan view)."""
+        targets = data.get("targets") if isinstance(data, dict) else None
+        if not isinstance(targets, dict):
+            raise ValueError("No inventory in the recheck")
+        targets, locations = split_states(targets, data.get("locations"))
+        targets = {key: risk_label(value) for key, value in targets.items() if key in OBJECTS}
+        targets = {key: value for key, value in self._battery_names(targets).items() if value}
+        known = {item["c"] for item in self.items[1:]}
+        new = {key: value for key, value in targets.items() if key not in known}
+        if self.expected:
+            room = max(self.expected - len(known), 0)
+            ranked = sorted(new, key=lambda item: (new[item] != "clear", PACK_ORDER.index(item)))
+            new = {item: new[item] for item in ranked[:room]}
+        if not new:
+            self.inventory_settled = True
+            self.phase = "final"
+            ap.log(event="new_d4_inventory_complete", items=self.targets)
+            return
+        self.items.extend({"c": item, "status": "todo"} for item in sorted(new, key=PACK_ORDER.index))
+        self.targets = sorted(set(self.targets) | set(new), key=PACK_ORDER.index)
+        self._record_locations(locations, list(new))
+        self.current = sorted(new, key=PACK_ORDER.index)[0]
+        self.phase, self.move_chunks = "pack", 0
+        self.streaks["final"] = 0
+        ap.log(event="new_d4_inventory_added", items=sorted(new), targets=self.targets)
 
     def _uncover_again(self, reason, **details):
         self.phase = "uncover"
@@ -460,8 +527,10 @@ class NewDemo4Agent(StructAgent):
             ap.log(event="new_d4_towel_veto", gripper=gripper)
             towel = "unclear"
         exposed = result.get("exposed")
+        held_by = gripper if towel in ("held", "lifted") and gripper in ("left", "right", "both") else None
         self.look_extra = {
-            "toss_gripper": gripper if towel in ("held", "lifted") and gripper in ("left", "right", "both") else None,
+            "held_by": held_by,
+            "toss_gripper": held_by,
             "toss_state": self.state if state is None else state,
             "exposed": sorted({item for item in exposed if item in OBJECTS}) if isinstance(exposed, list) else []}
         if towel in ("held", "lifted") and gripper != "both":
@@ -485,14 +554,16 @@ class NewDemo4Agent(StructAgent):
                 if location in ("left", "center", "right"):
                     self.locations[item] = location
 
+    def _destination(self):
+        box = self.box if self.box in ("left", "right") else self.box_hint
+        return f"{box} brown box" if box in ("left", "right") else "brown box"
+
+    @staticmethod
+    def pack_sentence(item, destination):
+        return f"Put the {OBJECTS[item]} in the {destination}."
+
     def packing_command(self):
-        description = OBJECTS[self.current]
-        side = self.locations.get(self.current)
-        destination = f"{self.box} brown box" if self.box in SIDES else "brown box"
-        if self.current in self.held_targets:
-            return f"Put the held {description} in the {destination}."
-        location = {"left": " on the left", "center": " in the center", "right": " on the right"}.get(side, "")
-        return f"Put the {description}{location} in the {destination}."
+        return self.pack_sentence(self.current, self._destination())
 
     def _jaw_can_hold_towel(self, gripper, state=None):
         names = {"left": ("follow1_pos",), "right": ("follow2_pos",), "both": ("follow1_pos", "follow2_pos")}
@@ -514,8 +585,8 @@ class NewDemo4Agent(StructAgent):
         """Next item to pack: not done and not seen inside the box in the latest look (`objects`). Keeps the
         current one while it is still pending; skipped items get another round once nothing else is left."""
         objects = objects or {}
-        pending = [item["c"] for item in self.items[1:]
-                   if item["status"] == "todo" and objects.get(item["c"]) != "inside"]
+        pending = [item["c"] for item in self.items[1:] if item["status"] == "todo"
+                   and objects.get(item["c"]) != "inside" and item["c"] not in self.given_up]
         ready = [item for item in pending if item not in self.deferred]
         if not ready and pending:
             ap.log(event="new_d4_retry_deferred", items=pending)
@@ -586,6 +657,28 @@ class NewDemo4Agent(StructAgent):
         self.tosses += 1
         ap.log(event="new_d4_toss", held=list(arms), carrier=self.toss.carrier, rows=self.toss.total,
                resume=self.toss_resume, count=self.tosses, carry_side=self.carry_side or "right")
+        return True
+
+    def _start_release(self, held_by):
+        """A jaw holds the towel after the uncover (while packing, or with every item in): put it down out of the
+        way. Only the carrying hand ever moves it, out to its own side: the right hand when the box is on the left,
+        in the middle or unknown, the left hand when the box is on the right (operator rule, 11-28 17:0x). One jaw
+        on the towel counts only when it is that hand; never the left hand to the right or the right to the left."""
+        arms = ("left", "right") if held_by == "both" else (held_by,)
+        side = self.carry_side or "right"
+        if side not in arms:
+            ap.log(event="new_d4_release_skipped", held=list(arms), carry_side=side)
+            return False
+        try:
+            if any(float(self.state[ARM_KEYS[arm]][6]) >= OPEN_GRIPPER for arm in arms):
+                return False  # the measured jaw is open: the look is wrong or the towel is already let go
+            self.toss = TowelToss(self.state, arms, side)
+        except (KeyError, TypeError, ValueError, IndexError) as exc:
+            ap.log(event="new_d4_toss_skipped", error=str(exc))
+            return False
+        self.toss_resume = "pack"
+        self.tosses += 1
+        ap.log(event="new_d4_release", held=list(arms), carrier=self.toss.carrier, rows=self.toss.total)
         return True
 
     def _finish_toss(self):
@@ -664,7 +757,17 @@ class NewDemo4Agent(StructAgent):
             if self._confirmed(item["c"], objects[item["c"]] == "inside") and item["status"] != "done":
                 item["status"] = "done"
                 ap.log(event="item_done", item=index, colour=item["c"])
-        if self._confirmed("final", all(value == "inside" for value in objects.values())):
+        all_inside = all(value == "inside" for item, value in objects.items() if item not in self.given_up)
+        towel_in_hand = towel in ("held", "lifted")
+        if towel_in_hand and extra.get("held_by"):
+            # A jaw has the towel again (11-28 16:50: WALL-X picked it up while packing and dropped it in the box):
+            # that hand puts it down at once, then packing goes on with the same item.
+            if all_inside:
+                self._select(objects)  # every item was seen inside: nothing is left to pack after the put-down
+            if self._start_release(extra["held_by"]):
+                self.streaks["final"] = self.streaks["held_towel"] = 0
+                return False
+        if self._confirmed("final", all_inside and not towel_in_hand):
             # Two looks in a row with every item in the box: the task is done, hold still from here.
             for index, item in enumerate(self.items[1:], 1):
                 if item["status"] != "done":
@@ -700,12 +803,21 @@ class NewDemo4Agent(StructAgent):
         if (self.phase == "pack" and self.current and self.move_chunks >= PACK_CHUNKS
                 and current not in ("held", "inside")):
             self.deferred.add(self.current)
-            ap.log(event="new_d4_deferred", target=self.current, chunks=self.move_chunks, location=current)
+            self.rounds[self.current] = self.rounds.get(self.current, 0) + 1
+            ap.log(event="new_d4_deferred", target=self.current, chunks=self.move_chunks, location=current,
+                   rounds=self.rounds[self.current])
+            if self.rounds[self.current] >= MAX_ITEM_ROUNDS:
+                self.given_up.add(self.current)  # leave it where it is: the finish no longer waits for it
+                ap.log(event="new_d4_give_up", target=self.current, rounds=self.rounds[self.current])
         self._select(objects)  # an item seen inside once is left alone; one that falls back out is packed again
+        if self.phase == "final" and self._inventory_open():
+            self.phase = "recheck"  # arms hold while the start view is compared again for missed items
+            ap.log(event="new_d4_inventory_recheck_start", rechecks=self.inventory_rechecks)
+            return True
         if self.phase == "final":
             self.final_looks += 1
             if self.final_looks >= 4:
-                missing = [item for item, state in objects.items() if state != "inside"]
+                missing = [item for item, state in objects.items() if state != "inside" and item not in self.given_up]
                 self._note_pause("Final view cannot confirm " + (", ".join(missing) or "the items"))
         return False
 
@@ -756,12 +868,10 @@ class NewDemo4Agent(StructAgent):
         return self.towel_pickup
 
     def interim_pack_command(self):
-        """While the inventory is planned in the background, WALL-X already starts on the exposed items."""
-        box = self.box if self.box in SIDES else self.box_hint
-        destination = f"{box} brown box" if box in SIDES else "brown box"
-        if self.scope == "only" and self.wanted:
-            return f"Put the {OBJECTS[self.wanted[0]]} in the {destination}."
-        return f"Put the items on the table in the {destination}."
+        """While the inventory is planned in the background, WALL-X already starts on the first item in the fixed
+        order (the requested one for an "only" task) with the same fixed sentence."""
+        item = (sorted(self.wanted, key=PACK_ORDER.index) if self.scope == "only" and self.wanted else PACK_ORDER)[0]
+        return self.pack_sentence(item, self._destination())
 
     def _motion(self):
         """What WALL-X does right now; looks never make it wait (a hold only when nothing is left to do)."""
@@ -792,7 +902,9 @@ class NewDemo4Agent(StructAgent):
             return
         self.last_picture = fingerprint
         phase, state = self.phase, self.state
-        if phase == "plan":
+        if phase == "recheck":
+            self.inventory_rechecks += 1
+        if phase in ("plan", "recheck"):
             work = lambda: self._plan_ask(front)
         else:
             work = lambda: self._look(views, state)
@@ -812,6 +924,8 @@ class NewDemo4Agent(StructAgent):
                 if self._apply_plan(result, self.pending_front) and self.phase == "plan":
                     self.phase = "pack"
                     self._select()
+            elif self.phase == "recheck":
+                self._merge_inventory(result)
             else:
                 self._decide(*result)
             self.bad_looks = 0
@@ -819,6 +933,8 @@ class NewDemo4Agent(StructAgent):
         except (RuntimeError, OSError, ValueError, AttributeError, TypeError) as exc:
             self.bad_looks += 1
             ap.log(event="new_d4_vision_retry", attempt=self.bad_looks, error=str(exc), phase=self.phase)
+            if self.phase == "recheck" and self.inventory_rechecks >= MAX_INVENTORY_RECHECKS:
+                self.inventory_settled, self.phase = True, "final"  # no answer: confirm what was planned
 
     def instruction_for(self, req, last_idle):
         self.n_req += 1
@@ -836,6 +952,7 @@ class NewDemo4Agent(StructAgent):
             goal = req["instruction"]
             self.scope, self.wanted = task_scope(goal)
             self.expected = expected_items(goal) if self.scope == "all" else None
+            self.aa_named = any(word in goal for word in ("5号", "五号")) or "AA" in goal.upper()
             if self.scope == "none":
                 self.towel_pickup = A_BOARD_CASE_1_GRASP if goal.strip().rstrip("。.!！") == A_BOARD_CASE_1 else MOVE_TOWEL
             self.box_task = Background(lambda: self._box_side(front), inline=not self.background)
@@ -856,6 +973,8 @@ class NewDemo4Agent(StructAgent):
         self._collect()
         if self.phase in ("verified", "intervention"):
             return self._command(HOLD, hold=True)
+        if self.toss is not None:
+            return self._command(TOSS)
         if self._toss_ready() and self._start_toss():
             return self._command(TOSS)
         command, hold = self._motion()
